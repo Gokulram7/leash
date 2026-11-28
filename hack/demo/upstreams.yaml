@@ -1,0 +1,48 @@
+# Stand-in for a model provider and an MCP server.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: upstreams
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-upstream
+  namespace: upstreams
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mock-upstream
+  template:
+    metadata:
+      labels:
+        app: mock-upstream
+    spec:
+      containers:
+      - name: mock
+        image: leash-mock-upstream:demo
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: EXPECTED_API_KEY
+          value: sk-demo-gateway-only
+        ports:
+        - name: http
+          containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-upstream
+  namespace: upstreams
+spec:
+  selector:
+    app: mock-upstream
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http

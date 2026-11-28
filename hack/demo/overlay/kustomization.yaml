@@ -1,0 +1,36 @@
+# Leash as installed for the demo: local images, Vault enabled, the gateway
+# pointed at the mock upstream, and faster usage flushes and approval polling.
+resources:
+- ../../../config/default
+- gateway-config.yaml
+- gateway-credentials.yaml
+
+images:
+- name: ghcr.io/simplyzee/leash
+  newName: leash
+  newTag: demo
+
+patches:
+- target:
+    kind: Deployment
+    name: leash-controller-manager
+  patch: |-
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --vault-addr=http://vault.vault.svc.cluster.local:8200
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --vault-role=leash
+- target:
+    kind: Deployment
+    name: leash-gateway
+  patch: |-
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --usage-flush-interval=2s
+    - op: add
+      path: /spec/template/spec/containers/0/args/-
+      value: --approval-poll-interval=1s
+    - op: replace
+      path: /spec/template/spec/volumes/0/configMap/name
+      value: leash-demo-gateway-config

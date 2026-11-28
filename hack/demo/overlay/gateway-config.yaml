@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: leash-demo-gateway-config
+  namespace: leash-system
+data:
+  gateway.yaml: |
+    providers:
+      anthropic:
+        url: http://mock-upstream.upstreams.svc.cluster.local:8080
+        auth:
+          header: x-api-key
+          valueFromEnv: ANTHROPIC_API_KEY
+    mcpServers:
+      github:
+        url: http://mock-upstream.upstreams.svc.cluster.local:8080/mcp

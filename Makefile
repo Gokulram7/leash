@@ -65,6 +65,20 @@ docker-build: ## Build the manager image.
 docker-push: ## Push the manager image.
 	docker push $(IMG)
 
+##@ Demo
+
+.PHONY: demo-up
+demo-up: ## Create the kind demo cluster (Cilium, Vault, Leash, mock upstreams).
+	hack/demo/up.sh
+
+.PHONY: demo
+demo: ## Run the narrated demo against the demo cluster.
+	hack/demo/run.sh
+
+.PHONY: demo-down
+demo-down: ## Delete the demo cluster.
+	hack/demo/down.sh
+
 ##@ Deployment
 
 .PHONY: install
@@ -77,7 +91,7 @@ uninstall: manifests kustomize ## Remove CRDs from the current cluster.
 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy the controller to the current cluster.
-	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
+	cd config/default && $(KUSTOMIZE) edit set image controller=$(IMG)
 	$(KUSTOMIZE) build config/default | kubectl apply -f -
 
 .PHONY: undeploy
