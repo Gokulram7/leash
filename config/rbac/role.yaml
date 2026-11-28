@@ -14,6 +14,14 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - serviceaccounts
   verbs:
   - create
@@ -55,10 +63,20 @@ rules:
   resources:
   - agentidentities/status
   - agentpolicies/status
+  - agentruns/status
   verbs:
   - get
   - patch
   - update
+- apiGroups:
+  - leash.simplyzee.dev
+  resources:
+  - agentruns
+  verbs:
+  - delete
+  - get
+  - list
+  - watch
 - apiGroups:
   - networking.k8s.io
   resources:
