@@ -1,6 +1,17 @@
-# Leash
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+    <img alt="Leash: guardrails for AI agents on Kubernetes" src="docs/assets/banner-light.svg" width="560">
+  </picture>
+</p>
 
-**kagent and agent-sandbox run your agents. Leash keeps them on a leash.**
+<p align="center">
+  <a href="https://github.com/simplyzee/leash/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/simplyzee/leash/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
+  <img alt="API: v1alpha1" src="https://img.shields.io/badge/API-v1alpha1-orange.svg">
+</p>
+
+<p align="center"><b>kagent and agent-sandbox run your agents. Leash keeps them on a leash.</b></p>
 
 Leash is a Kubernetes operator that puts guardrails around AI agent workloads:
 
