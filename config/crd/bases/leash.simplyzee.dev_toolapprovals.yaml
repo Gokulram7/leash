@@ -1,0 +1,118 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.18.0
+  name: toolapprovals.leash.simplyzee.dev
+spec:
+  group: leash.simplyzee.dev
+  names:
+    categories:
+    - leash
+    kind: ToolApproval
+    listKind: ToolApprovalList
+    plural: toolapprovals
+    shortNames:
+    - tap
+    singular: toolapproval
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.decision
+      name: Decision
+      type: string
+    - jsonPath: .spec.server
+      name: Server
+      type: string
+    - jsonPath: .spec.tool
+      name: Tool
+      type: string
+    - jsonPath: .spec.pod
+      name: Pod
+      type: string
+    - jsonPath: .spec.expiresAt
+      name: Expires
+      type: date
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: "ToolApproval is a request for a human to approve one MCP tool
+          call.\nApprove it with:\n\n\tkubectl patch tap <name> --type merge -p '{\"spec\":{\"decision\":\"Approved\"}}'"
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ToolApprovalSpec describes one MCP tool call waiting for a human decision.
+              The Leash gateway fills in everything except decision.
+            properties:
+              arguments:
+                description: Arguments are the call's JSON arguments, truncated to
+                  4 KiB.
+                type: string
+              decision:
+                description: 'Decision is set by a human: Approved or Denied. It cannot
+                  be changed once set.'
+                enum:
+                - Approved
+                - Denied
+                type: string
+              expiresAt:
+                description: ExpiresAt is when the gateway stops waiting and refuses
+                  the call.
+                format: date-time
+                type: string
+              pod:
+                description: Pod is the agent pod that made the call.
+                type: string
+              policy:
+                description: Policy is the AgentPolicy that requires the approval.
+                type: string
+              reason:
+                description: Reason is an optional note from the person deciding.
+                maxLength: 1024
+                type: string
+              server:
+                description: Server is the MCP server, from the gateway registry.
+                type: string
+              tool:
+                description: Tool is the tool being called.
+                type: string
+            required:
+            - pod
+            - policy
+            - server
+            - tool
+            type: object
+            x-kubernetes-validations:
+            - message: only decision can be changed
+              rule: self.policy == oldSelf.policy && self.pod == oldSelf.pod && self.server
+                == oldSelf.server && self.tool == oldSelf.tool
+            - message: decision is final once made
+              rule: '!has(oldSelf.decision) || (has(self.decision) && self.decision
+                == oldSelf.decision)'
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

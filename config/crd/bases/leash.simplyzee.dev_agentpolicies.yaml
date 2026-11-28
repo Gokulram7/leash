@@ -31,6 +31,13 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Degraded")].status
       name: Degraded
       type: string
+    - jsonPath: .status.usage.totalTokens
+      name: Tokens Today
+      type: integer
+    - jsonPath: .spec.models.dailyTokenBudget
+      name: Budget
+      priority: 1
+      type: integer
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -273,8 +280,102 @@ spec:
               frozen:
                 description: |-
                   Frozen is the kill switch. When true, all egress from the selected agents is
-                  denied, including DNS, regardless of the allowlist.
+                  denied, including DNS, regardless of the allowlist. The Leash gateway also
+                  refuses every model and MCP call from them.
                 type: boolean
+              mcp:
+                description: |-
+                  MCP restricts MCP tool use through the Leash gateway. When set, egress to the
+                  gateway is allowed automatically. If unset, the gateway refuses MCP calls
+                  from these agents.
+                properties:
+                  approvalTimeout:
+                    description: |-
+                      ApprovalTimeout is how long a tool call waits for a human decision before it
+                      is refused. Between 30s and 1h; defaults to 5m.
+                    type: string
+                    x-kubernetes-validations:
+                    - message: approvalTimeout must be between 30s and 1h
+                      rule: duration(self) >= duration('30s') && duration(self) <=
+                        duration('1h')
+                  servers:
+                    description: |-
+                      Servers the agents may use, named as in the gateway's MCP server registry.
+                      Servers that are not listed are refused.
+                    items:
+                      description: |-
+                        MCPServerRule sets which tools of one MCP server the agents may call.
+                        Rules are checked in order: denyTools, then requireApproval, then allowTools.
+                      properties:
+                        allowTools:
+                          description: |-
+                            AllowTools lists the tools (with * globs) the agents may call. If empty,
+                            every tool that is not denied is allowed.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        denyTools:
+                          description: |-
+                            DenyTools lists tools (with * globs) that are always refused. Denied tools
+                            are also hidden from tools/list.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        name:
+                          description: Name of the server in the gateway's MCP server
+                            registry.
+                          minLength: 1
+                          type: string
+                        requireApproval:
+                          description: |-
+                            RequireApproval lists tools (with * globs) that need a human to approve each
+                            call, through a ToolApproval resource.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - name
+                      type: object
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - servers
+                type: object
+              models:
+                description: |-
+                  Models restricts model API calls the agents send through the Leash gateway.
+                  When set, egress to the gateway is allowed automatically. If unset, the
+                  gateway refuses model calls from these agents.
+                properties:
+                  allow:
+                    description: |-
+                      Allow lists the models the agents may call. Entries may use * globs, for
+                      example claude-sonnet-* or gpt-4.1-mini.
+                    items:
+                      type: string
+                    maxItems: 64
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  dailyTokenBudget:
+                    description: |-
+                      DailyTokenBudget caps input plus output tokens per UTC day, shared by every
+                      agent this policy selects. Once it is used up the gateway answers 429 until
+                      midnight UTC: agents are paused, not killed. A call already in flight may
+                      overshoot the budget slightly.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                required:
+                - allow
+                type: object
             required:
             - agentSelector
             type: object
@@ -370,6 +471,29 @@ spec:
                 - Frozen
                 - Error
                 type: string
+              usage:
+                description: Usage is today's model token usage, written by the Leash
+                  gateway.
+                properties:
+                  day:
+                    description: Day is the UTC date (YYYY-MM-DD) the counts are for.
+                    type: string
+                  exhausted:
+                    description: Exhausted is true once the daily budget is used up.
+                    type: boolean
+                  inputTokens:
+                    description: InputTokens used today.
+                    format: int64
+                    type: integer
+                  outputTokens:
+                    description: OutputTokens used today.
+                    format: int64
+                    type: integer
+                  totalTokens:
+                    description: TotalTokens is input plus output.
+                    format: int64
+                    type: integer
+                type: object
             type: object
         required:
         - spec
