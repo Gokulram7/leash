@@ -45,7 +45,7 @@ func (m *memSink) summary() []string {
 		if e.Server != "" {
 			target = e.Server + "/" + e.Tool
 		}
-		out = append(out, strings.TrimSpace(e.Action+" "+e.Decision+" "+target))
+		out = append(out, strings.Join(strings.Fields(e.Action+" "+e.Decision+" "+target), " "))
 	}
 	return out
 }
@@ -166,6 +166,7 @@ func TestRunRecorderCountsAndFlushes(t *testing.T) {
 			StartedAt: &metav1.Time{Time: time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)}},
 	}}
 	r := NewRunRecorder(store)
+	r.now = func() time.Time { return time.Date(2026, 11, 28, 12, 5, 0, 0, time.UTC) }
 	sonnet := func(e *audit.Event) { e.Model = "claude-sonnet-4-5" }
 	r.Record(ev(audit.ActionModelCall, audit.Allowed, sonnet))
 	r.Record(ev(audit.ActionModelUsage, "", func(e *audit.Event) { sonnet(e); e.InputTokens, e.OutputTokens = 30, 10 }))
