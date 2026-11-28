@@ -65,7 +65,7 @@ jobs:
         run: |
           make kustomize
           version="${GITHUB_REF_NAME#v}"
-          (cd config/manager && ../../bin/kustomize edit set image "controller=ghcr.io/${GITHUB_REPOSITORY}:${version}")
+          (cd config/default && ../../bin/kustomize edit set image "controller=ghcr.io/${GITHUB_REPOSITORY}:${version}")
           bin/kustomize build config/default > install.yaml
           grep -q "ghcr.io/${GITHUB_REPOSITORY}:${version}" install.yaml
 

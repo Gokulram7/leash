@@ -91,7 +91,7 @@ uninstall: manifests kustomize ## Remove CRDs from the current cluster.
 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy the controller to the current cluster.
-	cd config/manager && $(KUSTOMIZE) edit set image controller=$(IMG)
+	cd config/default && $(KUSTOMIZE) edit set image controller=$(IMG)
 	$(KUSTOMIZE) build config/default | kubectl apply -f -
 
 .PHONY: undeploy

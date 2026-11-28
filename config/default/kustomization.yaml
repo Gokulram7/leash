@@ -11,3 +11,9 @@ resources:
 - ../rbac
 - ../manager
 - ../gateway
+
+# Applies to both the controller and the gateway (same image, different binary).
+images:
+- name: controller
+  newName: ghcr.io/simplyzee/leash
+  newTag: dev

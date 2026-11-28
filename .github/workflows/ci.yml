@@ -34,7 +34,12 @@ jobs:
         run: make build
 
       - name: Render manifests
-        run: make kustomize && bin/kustomize build config/default > /dev/null
+        run: |
+          make kustomize
+          bin/kustomize build config/default > /tmp/install.yaml
+          if grep -n 'image: controller' /tmp/install.yaml; then
+            echo "::error::a Deployment still uses the 'controller' placeholder image"; exit 1
+          fi
 
   vault-integration:
     runs-on: ubuntu-latest
