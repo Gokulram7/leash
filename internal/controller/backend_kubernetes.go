@@ -32,7 +32,10 @@ const namespaceNameLabel = "kubernetes.io/metadata.name"
 //   - NetworkPolicy has no deny rules. The kill switch removes every allow rule
 //     from Leash's policy, but another NetworkPolicy that selects the same pods
 //     can still allow traffic.
-type KubernetesBackend struct{}
+type KubernetesBackend struct {
+	// Gateway, if set, is allowed for policies that use it.
+	Gateway *GatewayTarget
+}
 
 var _ Backend = &KubernetesBackend{}
 
@@ -45,7 +48,7 @@ func (b *KubernetesBackend) Apply(p *leashv1alpha1.AgentPolicy, obj client.Objec
 	if !ok {
 		return nil, fmt.Errorf("kubernetes backend: expected *networkingv1.NetworkPolicy, got %T", obj)
 	}
-	spec, warnings, err := BuildNetworkPolicySpec(p)
+	spec, warnings, err := BuildNetworkPolicySpec(p, b.Gateway)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +58,7 @@ func (b *KubernetesBackend) Apply(p *leashv1alpha1.AgentPolicy, obj client.Objec
 
 // BuildNetworkPolicySpec returns the NetworkPolicy spec for p and warnings for any
 // rules that could not be enforced.
-func BuildNetworkPolicySpec(p *leashv1alpha1.AgentPolicy) (networkingv1.NetworkPolicySpec, []string, error) {
+func BuildNetworkPolicySpec(p *leashv1alpha1.AgentPolicy, gw *GatewayTarget) (networkingv1.NetworkPolicySpec, []string, error) {
 	if err := ValidatePolicy(p); err != nil {
 		return networkingv1.NetworkPolicySpec{}, nil, err
 	}
@@ -74,10 +77,11 @@ func BuildNetworkPolicySpec(p *leashv1alpha1.AgentPolicy) (networkingv1.NetworkP
 	}
 
 	e := p.Spec.Egress
+	endpoints := egressEndpoints(p, gw)
 	var warnings []string
 	var rules []networkingv1.NetworkPolicyEgressRule
 
-	if len(e.Endpoints) > 0 {
+	if len(endpoints) > 0 {
 		dnsNS, dnsLabels := dnsTarget(e)
 		udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
 		port53 := intstr.FromInt32(53)
@@ -93,7 +97,7 @@ func BuildNetworkPolicySpec(p *leashv1alpha1.AgentPolicy) (networkingv1.NetworkP
 		})
 	}
 
-	for _, ep := range e.Endpoints {
+	for _, ep := range endpoints {
 		rules = append(rules, networkingv1.NetworkPolicyEgressRule{
 			To: []networkingv1.NetworkPolicyPeer{{
 				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceNameLabel: endpointNamespace(p, ep)}},
@@ -117,7 +121,7 @@ func BuildNetworkPolicySpec(p *leashv1alpha1.AgentPolicy) (networkingv1.NetworkP
 	if n := len(e.FQDNs); n > 0 {
 		warnings = append(warnings, fmt.Sprintf(
 			"%d FQDN rule(s) cannot be enforced by Kubernetes NetworkPolicy and are blocked; use egress.cidrs or install Cilium", n))
-		if len(e.Endpoints) == 0 {
+		if len(endpoints) == 0 {
 			warnings = append(warnings, "DNS is blocked because the kubernetes backend cannot filter lookups by name and no in-cluster endpoints need resolving")
 		}
 	}

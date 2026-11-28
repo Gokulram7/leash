@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path"
 	"sort"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -46,13 +47,13 @@ type Backend interface {
 	Apply(p *leashv1alpha1.AgentPolicy, obj client.Object) ([]string, error)
 }
 
-// NewBackend returns the backend with the given name.
-func NewBackend(name, clusterDomain string) (Backend, error) {
+// NewBackend returns the backend with the given name. gw may be nil.
+func NewBackend(name, clusterDomain string, gw *GatewayTarget) (Backend, error) {
 	switch name {
 	case leashv1alpha1.BackendCilium:
-		return &CiliumBackend{ClusterDomain: clusterDomain}, nil
+		return &CiliumBackend{ClusterDomain: clusterDomain, Gateway: gw}, nil
 	case leashv1alpha1.BackendKubernetes:
-		return &KubernetesBackend{}, nil
+		return &KubernetesBackend{Gateway: gw}, nil
 	default:
 		return nil, fmt.Errorf("unknown network backend %q: want cilium or kubernetes", name)
 	}
@@ -121,7 +122,70 @@ func ValidatePolicy(p *leashv1alpha1.AgentPolicy) error {
 			}
 		}
 	}
+	if m := p.Spec.Models; m != nil {
+		if len(m.Allow) == 0 {
+			errs = append(errs, errors.New("models.allow must list at least one model"))
+		}
+		errs = append(errs, validGlobs("models.allow", m.Allow)...)
+	}
+	if mcp := p.Spec.MCP; mcp != nil {
+		seen := map[string]bool{}
+		for i, srv := range mcp.Servers {
+			field := fmt.Sprintf("mcp.servers[%d]", i)
+			if srv.Name == "" {
+				errs = append(errs, fmt.Errorf("%s.name is required", field))
+			} else if seen[srv.Name] {
+				errs = append(errs, fmt.Errorf("%s.name %q is listed twice", field, srv.Name))
+			}
+			seen[srv.Name] = true
+			errs = append(errs, validGlobs(field+".allowTools", srv.AllowTools)...)
+			errs = append(errs, validGlobs(field+".denyTools", srv.DenyTools)...)
+			errs = append(errs, validGlobs(field+".requireApproval", srv.RequireApproval)...)
+		}
+	}
 	return errors.Join(errs...)
+}
+
+func validGlobs(field string, patterns []string) []error {
+	var errs []error
+	for i, p := range patterns {
+		if p == "" {
+			errs = append(errs, fmt.Errorf("%s[%d] must not be empty", field, i))
+		} else if _, err := path.Match(p, ""); err != nil {
+			errs = append(errs, fmt.Errorf("%s[%d] %q: %w", field, i, p, err))
+		}
+	}
+	return errs
+}
+
+// GatewayTarget is where the Leash gateway runs. Policies that use the gateway
+// (spec.models or spec.mcp) are allowed egress to it automatically.
+type GatewayTarget struct {
+	Namespace string
+	Labels    map[string]string
+	Port      int32
+}
+
+// usesGateway reports whether p needs egress to the gateway.
+func usesGateway(p *leashv1alpha1.AgentPolicy) bool {
+	return p.Spec.Models != nil || p.Spec.MCP != nil
+}
+
+// egressEndpoints returns the policy's endpoints plus the gateway, when used.
+func egressEndpoints(p *leashv1alpha1.AgentPolicy, gw *GatewayTarget) []leashv1alpha1.EndpointRule {
+	eps := p.Spec.Egress.Endpoints
+	if gw == nil || !usesGateway(p) {
+		return eps
+	}
+	out := append([]leashv1alpha1.EndpointRule(nil), eps...)
+	rule := leashv1alpha1.EndpointRule{
+		Namespace: gw.Namespace,
+		Selector:  metav1.LabelSelector{MatchLabels: copyLabels(gw.Labels)},
+	}
+	if gw.Port > 0 {
+		rule.Ports = []int32{gw.Port}
+	}
+	return append(out, rule)
 }
 
 // dnsTarget returns the namespace and labels of the cluster DNS pods.

@@ -33,6 +33,9 @@ jobs:
       - name: Build
         run: make build
 
+      - name: Render manifests
+        run: make kustomize && bin/kustomize build config/default > /dev/null
+
   vault-integration:
     runs-on: ubuntu-latest
     services:

@@ -1,0 +1,482 @@
+/*
+Copyright 2026 The Leash Authors.
+*/
+
+package gateway
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+const (
+	maxRequestBody = 32 << 20
+	rpcLeashError  = -32001
+)
+
+// Metrics are the gateway's Prometheus metrics.
+type Metrics struct {
+	Requests *prometheus.CounterVec
+	Tokens   *prometheus.CounterVec
+}
+
+// NewMetrics creates the gateway metrics and registers them with reg (if not nil).
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	m := &Metrics{
+		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "leash_gateway_requests_total",
+			Help: "Requests through the Leash gateway, by outcome.",
+		}, []string{"namespace", "policy", "kind", "outcome"}),
+		Tokens: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "leash_gateway_tokens_total",
+			Help: "Model tokens used through the Leash gateway.",
+		}, []string{"namespace", "policy", "provider", "model", "direction"}),
+	}
+	if reg != nil {
+		reg.MustRegister(m.Requests, m.Tokens)
+	}
+	return m
+}
+
+// Server is the gateway's HTTP handler.
+type Server struct {
+	Config   *Config
+	Resolver Resolver
+	Budget   *Budget
+	Approver Approver
+	Metrics  *Metrics
+	Log      logr.Logger
+	// Transport for upstream requests; http.DefaultTransport if nil.
+	Transport http.RoundTripper
+	now       func() time.Time
+}
+
+func (s *Server) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *Server) count(c *Caller, kind, outcome string) {
+	if s.Metrics != nil {
+		s.Metrics.Requests.WithLabelValues(c.Pod.Namespace, c.Policy.Name, kind, outcome).Inc()
+	}
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/healthz" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	first, rest := splitPath(r.URL.Path)
+	if first == "" {
+		writeHTTPError(w, http.StatusNotFound, "not_found_error", "use /<provider>/... for model APIs or /mcp/<server> for MCP servers")
+		return
+	}
+
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		ip = r.RemoteAddr
+	}
+	caller, err := s.Resolver.Resolve(r.Context(), ip)
+	if err != nil {
+		var ce *CallerError
+		if errors.As(err, &ce) {
+			s.Log.Info("request refused: unknown caller", "ip", ip, "reason", ce.msg)
+			writeHTTPError(w, http.StatusForbidden, "permission_error", "Leash: "+ce.msg)
+			return
+		}
+		s.Log.Error(err, "resolving caller", "ip", ip)
+		writeHTTPError(w, http.StatusServiceUnavailable, "api_error", "Leash: could not identify the calling agent")
+		return
+	}
+
+	if first == "mcp" {
+		server, mcpRest := splitPath(rest)
+		s.serveMCP(w, r, caller, server, mcpRest)
+		return
+	}
+	s.serveModel(w, r, caller, first, rest)
+}
+
+// splitPath splits "/a/b/c" into "a" and "/b/c".
+func splitPath(p string) (string, string) {
+	p = strings.TrimPrefix(p, "/")
+	if i := strings.IndexByte(p, '/'); i >= 0 {
+		return p[:i], p[i:]
+	}
+	return p, ""
+}
+
+// ---- model APIs ----
+
+func (s *Server) serveModel(w http.ResponseWriter, r *http.Request, c *Caller, provider, rest string) {
+	up, ok := s.Config.Providers[provider]
+	if !ok {
+		writeHTTPError(w, http.StatusNotFound, "not_found_error", fmt.Sprintf("Leash: unknown model provider %q", provider))
+		return
+	}
+	log := s.Log.WithValues("pod", c.Pod.String(), "policy", c.Policy.Name, "provider", provider)
+
+	var model string
+	if r.Method == http.MethodPost {
+		body, err := readBody(r)
+		if err != nil {
+			writeHTTPError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "Leash: "+err.Error())
+			return
+		}
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.Unmarshal(body, &req)
+		model = req.Model
+		if ok, reason := ModelAllowed(c.Policy, model); !ok {
+			log.Info("model call refused", "model", model, "reason", reason)
+			s.count(c, "model", "denied")
+			writeHTTPError(w, http.StatusForbidden, "permission_error", "Leash: "+reason)
+			return
+		}
+	} else if ok, reason := ModelAPIAllowed(c.Policy); !ok {
+		s.count(c, "model", "denied")
+		writeHTTPError(w, http.StatusForbidden, "permission_error", "Leash: "+reason)
+		return
+	}
+
+	if ok, used, limit := s.Budget.Check(c.Policy); !ok {
+		now := s.clock().UTC()
+		midnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
+		w.Header().Set("Retry-After", strconv.Itoa(int(midnight.Sub(now).Seconds())+1))
+		log.Info("model call refused: budget exhausted", "used", used, "limit", limit)
+		s.count(c, "model", "budget_exhausted")
+		writeHTTPError(w, http.StatusTooManyRequests, "rate_limit_error",
+			fmt.Sprintf("Leash: daily token budget exhausted (%d of %d tokens used); it resets at midnight UTC", used, limit))
+		return
+	}
+
+	s.count(c, "model", "allowed")
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			route(pr, up, rest)
+		},
+		Transport: s.Transport,
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Body = newMeteredBody(resp.Body, isEventStream(resp.Header), func(u Usage) {
+				s.Budget.Add(c.Policy, u.Input, u.Output)
+				if s.Metrics != nil && (u.Input > 0 || u.Output > 0) {
+					s.Metrics.Tokens.WithLabelValues(c.Pod.Namespace, c.Policy.Name, provider, model, "input").Add(float64(u.Input))
+					s.Metrics.Tokens.WithLabelValues(c.Pod.Namespace, c.Policy.Name, provider, model, "output").Add(float64(u.Output))
+				}
+			})
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			log.Error(err, "upstream request failed")
+			writeHTTPError(w, http.StatusBadGateway, "api_error", "Leash: upstream request failed")
+		},
+		FlushInterval: -1, // stream SSE immediately
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+// route points the outbound request at the upstream, adding its credential.
+func route(pr *httputil.ProxyRequest, up *Upstream, rest string) {
+	t := up.target
+	pr.Out.URL.Scheme = t.Scheme
+	pr.Out.URL.Host = t.Host
+	p := strings.TrimSuffix(t.Path, "/") + rest
+	if p == "" {
+		p = "/"
+	}
+	pr.Out.URL.Path = p
+	pr.Out.URL.RawPath = ""
+	pr.Out.Host = ""
+	// Let the transport negotiate compression itself, so it decompresses the
+	// response and the gateway can read usage and tool lists.
+	pr.Out.Header.Del("Accept-Encoding")
+	if a := up.Auth; a != nil {
+		pr.Out.Header.Del("Authorization")
+		pr.Out.Header.Del("X-Api-Key")
+		pr.Out.Header.Set(a.Header, a.Prefix+up.authValue)
+	}
+}
+
+func isEventStream(h http.Header) bool {
+	mt, _, _ := mime.ParseMediaType(h.Get("Content-Type"))
+	return mt == "text/event-stream"
+}
+
+func readBody(r *http.Request) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBody+1))
+	r.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("reading request: %w", err)
+	}
+	if len(body) > maxRequestBody {
+		return nil, fmt.Errorf("request body over %d bytes", maxRequestBody)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	return body, nil
+}
+
+// writeHTTPError writes an error both Anthropic and OpenAI clients can read.
+func writeHTTPError(w http.ResponseWriter, status int, typ, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"type":  "error",
+		"error": map[string]string{"type": typ, "message": msg},
+	})
+}
+
+// ---- MCP ----
+
+type rpcMessage struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type toolCallParams struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+}
+
+func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, c *Caller, server, rest string) {
+	up, ok := s.Config.MCPServers[server]
+	if !ok {
+		writeRPCError(w, http.StatusNotFound, nil, fmt.Sprintf("Leash: unknown MCP server %q", server))
+		return
+	}
+	log := s.Log.WithValues("pod", c.Pod.String(), "policy", c.Policy.Name, "server", server)
+
+	if ok, reason := ServerAllowed(c.Policy, server); !ok {
+		log.Info("MCP request refused", "reason", reason)
+		s.count(c, "mcp", "denied")
+		writeRPCError(w, http.StatusForbidden, nil, "Leash: "+reason)
+		return
+	}
+
+	filterList := false
+	if r.Method == http.MethodPost {
+		body, err := readBody(r)
+		if err != nil {
+			writeRPCError(w, http.StatusRequestEntityTooLarge, nil, "Leash: "+err.Error())
+			return
+		}
+		msgs, batch, err := parseRPC(body)
+		if err != nil {
+			writeRPCError(w, http.StatusBadRequest, nil, "Leash: invalid JSON-RPC: "+err.Error())
+			return
+		}
+		for _, m := range msgs {
+			switch m.Method {
+			case "tools/list":
+				filterList = !batch
+			case "tools/call":
+				var params toolCallParams
+				_ = json.Unmarshal(m.Params, &params)
+				decision, reason := ToolDecision(c.Policy, server, params.Name)
+				if decision == NeedsApproval && batch {
+					decision, reason = Deny, "batched tool calls that need approval are not supported"
+				}
+				switch decision {
+				case Deny:
+					log.Info("tool call refused", "tool", params.Name, "reason", reason)
+					s.count(c, "mcp", "denied")
+					writeRPCError(w, http.StatusOK, m.ID, "Leash: "+reason)
+					return
+				case NeedsApproval:
+					log.Info("tool call waiting for approval", "tool", params.Name)
+					approved, why, err := s.Approver.Approve(r.Context(), ApprovalRequest{
+						Caller: c, Server: server, Tool: params.Name, Arguments: params.Arguments,
+						Timeout: approvalTimeout(c.Policy),
+					})
+					if err != nil {
+						log.Error(err, "approval failed", "tool", params.Name)
+						s.count(c, "mcp", "approval_error")
+						writeRPCError(w, http.StatusOK, m.ID, "Leash: approval failed")
+						return
+					}
+					if !approved {
+						log.Info("tool call not approved", "tool", params.Name, "reason", why)
+						s.count(c, "mcp", "approval_denied")
+						writeRPCError(w, http.StatusOK, m.ID, "Leash: "+why)
+						return
+					}
+					log.Info("tool call approved", "tool", params.Name)
+					s.count(c, "mcp", "approved")
+				}
+			}
+		}
+	}
+
+	s.count(c, "mcp", "allowed")
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			route(pr, up, rest)
+		},
+		Transport:     s.Transport,
+		FlushInterval: -1,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			log.Error(err, "upstream MCP request failed")
+			writeRPCError(w, http.StatusBadGateway, nil, "Leash: upstream MCP server request failed")
+		},
+	}
+	if filterList {
+		proxy.ModifyResponse = func(resp *http.Response) error {
+			keep := func(tool string) bool {
+				d, _ := ToolDecision(c.Policy, server, tool)
+				return d != Deny
+			}
+			switch {
+			case isEventStream(resp.Header):
+				resp.Body = newSSERewriter(resp.Body, func(data []byte) []byte { return filterToolList(data, keep) })
+				resp.Header.Del("Content-Length")
+				resp.ContentLength = -1
+			case strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json"):
+				body, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponse))
+				resp.Body.Close()
+				if err != nil {
+					return err
+				}
+				body = filterToolList(body, keep)
+				resp.Body = io.NopCloser(bytes.NewReader(body))
+				resp.ContentLength = int64(len(body))
+				resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+			}
+			return nil
+		}
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+func parseRPC(body []byte) (msgs []rpcMessage, batch bool, err error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		err = json.Unmarshal(trimmed, &msgs)
+		return msgs, true, err
+	}
+	var m rpcMessage
+	err = json.Unmarshal(trimmed, &m)
+	return []rpcMessage{m}, false, err
+}
+
+func writeRPCError(w http.ResponseWriter, status int, id json.RawMessage, msg string) {
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error":   map[string]interface{}{"code": rpcLeashError, "message": msg},
+	})
+}
+
+// filterToolList removes tools keep rejects from a tools/list result. Anything it
+// can't parse is returned unchanged.
+func filterToolList(doc []byte, keep func(string) bool) []byte {
+	var msg map[string]json.RawMessage
+	if json.Unmarshal(doc, &msg) != nil {
+		return doc
+	}
+	rawResult, ok := msg["result"]
+	if !ok {
+		return doc
+	}
+	var result map[string]json.RawMessage
+	if json.Unmarshal(rawResult, &result) != nil {
+		return doc
+	}
+	var tools []json.RawMessage
+	if json.Unmarshal(result["tools"], &tools) != nil {
+		return doc
+	}
+	kept := make([]json.RawMessage, 0, len(tools))
+	for _, t := range tools {
+		var named struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(t, &named) == nil && keep(named.Name) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) == len(tools) {
+		return doc
+	}
+	var err error
+	if result["tools"], err = json.Marshal(kept); err != nil {
+		return doc
+	}
+	if msg["result"], err = json.Marshal(result); err != nil {
+		return doc
+	}
+	out, err := json.Marshal(msg)
+	if err != nil {
+		return doc
+	}
+	return out
+}
+
+// sseRewriter rewrites the data of each Server-Sent Event line by line.
+type sseRewriter struct {
+	src     io.ReadCloser
+	r       *bufio.Reader
+	rewrite func([]byte) []byte
+	pending []byte
+	err     error
+}
+
+func newSSERewriter(src io.ReadCloser, rewrite func([]byte) []byte) *sseRewriter {
+	return &sseRewriter{src: src, r: bufio.NewReaderSize(src, 64<<10), rewrite: rewrite}
+}
+
+func (s *sseRewriter) Read(p []byte) (int, error) {
+	for len(s.pending) == 0 {
+		if s.err != nil {
+			return 0, s.err
+		}
+		line, err := s.r.ReadBytes('\n')
+		if len(line) > 0 {
+			s.pending = s.rewriteLine(line)
+		}
+		if err != nil {
+			s.err = err
+		}
+	}
+	n := copy(p, s.pending)
+	s.pending = s.pending[n:]
+	return n, nil
+}
+
+func (s *sseRewriter) rewriteLine(line []byte) []byte {
+	body := bytes.TrimRight(line, "\r\n")
+	data, ok := bytes.CutPrefix(body, []byte("data:"))
+	if !ok {
+		return line
+	}
+	ending := line[len(body):]
+	out := append([]byte("data: "), s.rewrite(bytes.TrimSpace(data))...)
+	return append(out, ending...)
+}
+
+func (s *sseRewriter) Close() error { return s.src.Close() }

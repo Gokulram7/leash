@@ -1,0 +1,20 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gateway-role
+rules:
+# Identify callers: pod IP -> pod -> AgentPolicy.
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["leash.simplyzee.dev"]
+  resources: ["agentpolicies"]
+  verbs: ["get", "list", "watch"]
+# Persist token usage.
+- apiGroups: ["leash.simplyzee.dev"]
+  resources: ["agentpolicies/status"]
+  verbs: ["patch"]
+# Ask humans to approve tool calls.
+- apiGroups: ["leash.simplyzee.dev"]
+  resources: ["toolapprovals"]
+  verbs: ["create", "get", "list", "watch"]

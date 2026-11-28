@@ -105,7 +105,7 @@ func TestValidatePolicy(t *testing.T) {
 // --- cilium backend ---
 
 func TestCiliumAllowlist(t *testing.T) {
-	spec, err := BuildCiliumPolicySpec(newPolicy(nil), "cluster.local")
+	spec, err := BuildCiliumPolicySpec(newPolicy(nil), "cluster.local", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestCiliumAllowlist(t *testing.T) {
 }
 
 func TestCiliumFrozenDeniesEverything(t *testing.T) {
-	spec, err := BuildCiliumPolicySpec(newPolicy(func(p *leashv1alpha1.AgentPolicy) { p.Spec.Frozen = true }), "")
+	spec, err := BuildCiliumPolicySpec(newPolicy(func(p *leashv1alpha1.AgentPolicy) { p.Spec.Frozen = true }), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestCiliumFrozenDeniesEverything(t *testing.T) {
 func TestCiliumNoRulesDeniesEverything(t *testing.T) {
 	spec, err := BuildCiliumPolicySpec(newPolicy(func(p *leashv1alpha1.AgentPolicy) {
 		p.Spec.Egress = leashv1alpha1.EgressSpec{}
-	}), "")
+	}), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestCiliumNoRulesDeniesEverything(t *testing.T) {
 func TestCiliumPortsAreSortedAndDeduplicated(t *testing.T) {
 	spec, err := BuildCiliumPolicySpec(newPolicy(func(p *leashv1alpha1.AgentPolicy) {
 		p.Spec.Egress = leashv1alpha1.EgressSpec{FQDNs: []leashv1alpha1.FQDNRule{{MatchPattern: "*.example.com", Ports: []int32{8443, 443, 443}}}}
-	}), "")
+	}), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestCiliumCustomDNSAndClusterDomain(t *testing.T) {
 			Endpoints: []leashv1alpha1.EndpointRule{{Selector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "mcp"}}}},
 			DNS:       &leashv1alpha1.DNSServer{Namespace: "dns", MatchLabels: map[string]string{"app": "coredns"}},
 		}
-	}), "corp.internal")
+	}), "corp.internal", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestCiliumCustomDNSAndClusterDomain(t *testing.T) {
 // --- kubernetes backend ---
 
 func TestKubernetesAllowlistFailsClosedOnFQDNs(t *testing.T) {
-	spec, warnings, err := BuildNetworkPolicySpec(newPolicy(nil))
+	spec, warnings, err := BuildNetworkPolicySpec(newPolicy(nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestKubernetesAllowlistFailsClosedOnFQDNs(t *testing.T) {
 func TestKubernetesFQDNOnlyBlocksDNSToo(t *testing.T) {
 	spec, warnings, err := BuildNetworkPolicySpec(newPolicy(func(p *leashv1alpha1.AgentPolicy) {
 		p.Spec.Egress = leashv1alpha1.EgressSpec{FQDNs: []leashv1alpha1.FQDNRule{{MatchName: "api.anthropic.com"}}}
-	}))
+	}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestKubernetesFQDNOnlyBlocksDNSToo(t *testing.T) {
 }
 
 func TestKubernetesFrozen(t *testing.T) {
-	spec, warnings, err := BuildNetworkPolicySpec(newPolicy(func(p *leashv1alpha1.AgentPolicy) { p.Spec.Frozen = true }))
+	spec, warnings, err := BuildNetworkPolicySpec(newPolicy(func(p *leashv1alpha1.AgentPolicy) { p.Spec.Frozen = true }), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,12 +281,84 @@ func TestKubernetesFrozen(t *testing.T) {
 
 func TestNewBackend(t *testing.T) {
 	for _, name := range []string{leashv1alpha1.BackendCilium, leashv1alpha1.BackendKubernetes} {
-		b, err := NewBackend(name, "")
+		b, err := NewBackend(name, "", nil)
 		if err != nil || b.Name() != name {
 			t.Fatalf("NewBackend(%q) = %v, %v", name, b, err)
 		}
 	}
-	if _, err := NewBackend("calico", ""); err == nil {
+	if _, err := NewBackend("calico", "", nil); err == nil {
 		t.Fatal("want error for unknown backend")
+	}
+}
+
+var testGateway = &GatewayTarget{Namespace: "leash-system", Labels: map[string]string{"app.kubernetes.io/name": "leash-gateway"}, Port: 8080}
+
+func usingGateway(p *leashv1alpha1.AgentPolicy) {
+	p.Spec.Egress = leashv1alpha1.EgressSpec{}
+	p.Spec.Models = &leashv1alpha1.ModelPolicy{Allow: []string{"claude-sonnet-*"}}
+}
+
+func TestCiliumAllowsGatewayWhenUsed(t *testing.T) {
+	spec, err := BuildCiliumPolicySpec(newPolicy(usingGateway), "cluster.local", testGateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := l{
+		m{
+			"toEndpoints": l{m{"matchLabels": m{"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s-app": "kube-dns"}}},
+			"toPorts": l{m{
+				"ports": l{m{"port": "53", "protocol": "ANY"}},
+				"rules": m{"dns": l{m{"matchPattern": "*.leash-system.svc.cluster.local"}}},
+			}},
+		},
+		m{
+			"toEndpoints": l{m{"matchLabels": m{"app.kubernetes.io/name": "leash-gateway", "k8s:io.kubernetes.pod.namespace": "leash-system"}}},
+			"toPorts":     tcp("8080"),
+		},
+	}
+	if got := spec["egress"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("egress:\n got %#v\nwant %#v", got, want)
+	}
+}
+
+func TestGatewayNotAllowedWhenUnused(t *testing.T) {
+	spec, err := BuildCiliumPolicySpec(newPolicy(func(p *leashv1alpha1.AgentPolicy) { p.Spec.Egress = leashv1alpha1.EgressSpec{} }), "", testGateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := spec["egressDeny"]; !ok {
+		t.Fatal("a policy without models/mcp and no rules must still deny all egress")
+	}
+}
+
+func TestKubernetesAllowsGatewayWhenUsed(t *testing.T) {
+	spec, warnings, err := BuildNetworkPolicySpec(newPolicy(usingGateway), testGateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	// DNS + gateway
+	if len(spec.Egress) != 2 {
+		t.Fatalf("want 2 rules, got %#v", spec.Egress)
+	}
+	gw := spec.Egress[1]
+	if got := gw.To[0].NamespaceSelector.MatchLabels[namespaceNameLabel]; got != "leash-system" {
+		t.Fatalf("gateway namespace = %q", got)
+	}
+	if got := gw.To[0].PodSelector.MatchLabels["app.kubernetes.io/name"]; got != "leash-gateway" {
+		t.Fatalf("gateway selector = %v", gw.To[0].PodSelector)
+	}
+}
+
+func TestValidatePolicyGatewayRules(t *testing.T) {
+	p := newPolicy(func(p *leashv1alpha1.AgentPolicy) {
+		p.Spec.Models = &leashv1alpha1.ModelPolicy{Allow: []string{"claude-[sonnet"}}
+		p.Spec.MCP = &leashv1alpha1.MCPPolicy{Servers: []leashv1alpha1.MCPServerRule{{Name: "github"}, {Name: "github"}}}
+	})
+	err := ValidatePolicy(p)
+	if err == nil || !strings.Contains(err.Error(), "models.allow[0]") || !strings.Contains(err.Error(), "listed twice") {
+		t.Fatalf("want glob and duplicate-server errors, got %v", err)
 	}
 }

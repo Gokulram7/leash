@@ -2,3 +2,4 @@
 resources:
 - bases/leash.simplyzee.dev_agentpolicies.yaml
 - bases/leash.simplyzee.dev_agentidentities.yaml
+- bases/leash.simplyzee.dev_toolapprovals.yaml
