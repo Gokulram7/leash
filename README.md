@@ -50,6 +50,34 @@ stops, DNS included.
 Leash works with any agent runtime that runs as pods (kagent, agent-sandbox
 `Sandbox`es, your own Deployments), because it selects agents by label.
 
+## Try it in one command
+
+Needs docker, [kind](https://kind.sigs.k8s.io), helm and kubectl. No API keys:
+a mock model provider and MCP server stand in for the real ones.
+
+```sh
+make demo-up     # kind + Cilium + Vault (dev) + Leash + a demo agent (~5 min)
+make demo        # the narrated walkthrough
+make demo-down
+```
+
+The walkthrough shows the agent's internet egress blocked, the gateway
+swapping in the real API key, a disallowed model refused, MCP tools hidden and
+denied, a tool call held until it is approved, short-lived Vault credentials
+scoped to the agent, the token budget answering 429, and the kill switch
+cutting off the network and Vault at once.
+Every step is an assertion: the same script runs in CI as the
+[e2e test](.github/workflows/e2e.yml).
+
+## Install
+
+Each `vX.Y.Z` release publishes multi-arch images to `ghcr.io/simplyzee/leash`
+and an `install.yaml`:
+
+```sh
+kubectl apply --server-side -f https://github.com/simplyzee/leash/releases/latest/download/install.yaml
+```
+
 ## Models, token budgets and MCP tools
 
 ```yaml
@@ -130,7 +158,7 @@ claude-agent   Enforced   kubernetes   false    True       2m
 
 The backend is chosen once, at startup. If you install Cilium later, restart Leash.
 
-## Getting started
+## Development
 
 Requirements: Go 1.24+, kubectl, a cluster (kind works; install Cilium for the full feature set, and Vault for `AgentIdentity`).
 
@@ -147,25 +175,6 @@ Deploy in-cluster:
 ```sh
 make docker-build docker-push IMG=ghcr.io/simplyzee/leash:dev
 make deploy IMG=ghcr.io/simplyzee/leash:dev
-```
-
-## Demo
-
-```sh
-kubectl apply -f examples/demo/agent.yaml
-
-# Allowed: the model API answers (404 for GET / is fine, it's reachable)
-kubectl -n agents exec deploy/claude-agent -- curl -s -o /dev/null -w '%{http_code}\n' https://api.anthropic.com
-
-# Blocked: anything else, including the DNS lookup (Cilium backend)
-kubectl -n agents exec deploy/claude-agent -- curl -sS --max-time 5 https://example.com
-
-# Watch the drops live (Cilium)
-hubble observe --namespace agents --verdict DROPPED
-
-# Kill switch (network, plus Vault for any AgentIdentity with policyRef: claude-agent)
-kubectl -n agents patch agp claude-agent --type merge -p '{"spec":{"frozen":true}}'
-kubectl -n agents get events --field-selector reason=Frozen
 ```
 
 ## Gotchas
@@ -194,6 +203,7 @@ kubectl -n agents get events --field-selector reason=Frozen
 - [ ] Revoke an agent's tokens when its pod exits; flag agent pods not running as their identity's ServiceAccount
 - [x] **M3:** Leash gateway: model allowlist, daily token budgets, provider key injection, MCP tool gating, human approval via `ToolApproval` and Slack
 - [ ] Interactive Slack approve/deny buttons; budgets shared across gateway replicas
+- [x] One-command kind demo that doubles as the e2e test; multi-arch release pipeline
 - [ ] **M4:** `AgentRun` audit trail to Loki and a Grafana dashboard
 - [ ] Freeze also scales agents to zero and revokes leases; `kubectl leash freeze` plugin
 - [ ] Admission check that warns when other policies widen an agent's egress
