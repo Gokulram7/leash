@@ -23,5 +23,14 @@ spec:
     cidrs:
     - cidr: 10.20.0.0/16
       ports: [5432]
-  # Kill switch: set to true to deny all egress.
+  # Enforced by the Leash gateway; egress to it is allowed automatically.
+  models:
+    allow: ["claude-sonnet-*", "claude-haiku-*"]
+    dailyTokenBudget: 2000000
+  mcp:
+    servers:
+    - name: github
+      denyTools: ["delete_*"]
+      requireApproval: ["merge_pull_request"]
+  # Kill switch: set to true to deny all egress and all gateway calls.
   frozen: false

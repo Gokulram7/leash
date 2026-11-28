@@ -8,6 +8,8 @@ Leash is a Kubernetes operator that puts guardrails around AI agent workloads:
   Leash turns it into network policy on whatever your cluster runs.
 - **`AgentIdentity`:** a scoped ServiceAccount and short-lived Vault tokens for
   exactly the secrets the agent needs. The same kill switch disables them instantly.
+- **The Leash gateway:** model allowlists, daily token budgets and MCP tool rules,
+  including human approval for risky tools. Agents never need to hold provider keys.
 
 ```yaml
 apiVersion: leash.simplyzee.dev/v1alpha1
@@ -36,6 +38,34 @@ stops, DNS included.
 
 Leash works with any agent runtime that runs as pods (kagent, agent-sandbox
 `Sandbox`es, your own Deployments), because it selects agents by label.
+
+## Models, token budgets and MCP tools
+
+```yaml
+spec:
+  models:
+    allow: ["claude-sonnet-*", "claude-haiku-*"]
+    dailyTokenBudget: 2000000           # shared by all selected agents; 429 when spent
+  mcp:
+    servers:
+    - name: github
+      denyTools: ["delete_*"]           # refused, and hidden from tools/list
+      requireApproval: ["merge_pull_request"]
+```
+
+Agents point their SDKs at the gateway
+(`ANTHROPIC_BASE_URL=http://leash-gateway.leash-system.svc:8080/anthropic`), and
+Leash automatically allows egress to it. Each call is checked against the
+caller's policy, and token usage shows up in `kubectl get agp`. A call to a
+`requireApproval` tool waits for a human:
+
+```sh
+kubectl -n agents get tap                       # pending ToolApprovals (also posted to Slack)
+kubectl -n agents patch tap merge-pull-request-x7k2p --type merge -p '{"spec":{"decision":"Approved"}}'
+```
+
+Details, including why the gateway is central rather than a sidecar, are in
+[docs/gateway.md](docs/gateway.md).
 
 ## Vault credentials
 
@@ -144,13 +174,15 @@ kubectl -n agents get events --field-selector reason=Frozen
 |-----------------|-----------|--------------|
 | `AgentPolicy`   | v1alpha1  | Egress allowlist and kill switch |
 | `AgentIdentity` | v1alpha1  | ServiceAccount, scoped short-lived Vault tokens, and Vault kill switch |
+| `ToolApproval`  | v1alpha1  | A held MCP tool call waiting for a human decision (created by the gateway) |
 
 ## Roadmap
 
 - [x] **M1:** `AgentPolicy` egress allowlist and kill switch (Cilium, with NetworkPolicy fallback)
 - [x] **M2:** `AgentIdentity`, scoped short-lived Vault tokens, Vault entity disabled when the agent is frozen
 - [ ] Revoke an agent's tokens when its pod exits; flag agent pods not running as their identity's ServiceAccount
-- [ ] **M3:** LLM/MCP proxy sidecar: token budgets, model allowlist, MCP tool gating, approval via Slack
+- [x] **M3:** Leash gateway: model allowlist, daily token budgets, provider key injection, MCP tool gating, human approval via `ToolApproval` and Slack
+- [ ] Interactive Slack approve/deny buttons; budgets shared across gateway replicas
 - [ ] **M4:** `AgentRun` audit trail to Loki and a Grafana dashboard
 - [ ] Freeze also scales agents to zero and revokes leases; `kubectl leash freeze` plugin
 - [ ] Admission check that warns when other policies widen an agent's egress
