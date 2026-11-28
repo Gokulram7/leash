@@ -1,0 +1,55 @@
+name: Roadmap idea
+description: Suggest a feature or a new guardrail for Leash.
+title: "idea: "
+labels: ["enhancement", "roadmap"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are very welcome. Check the [roadmap](https://github.com/simplyzee/leash#roadmap) and open issues first, in case it's already planned. If it is, a 👍 on that issue helps us prioritise.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: The situation you're in and what goes wrong today. Concrete stories beat abstract features.
+      placeholder: When my agents …, I have no way to …
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like Leash to do?
+      description: If you have an API shape in mind, a YAML sketch helps a lot.
+      render: yaml
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Network egress
+        - Kill switch
+        - Identity and secrets (Vault)
+        - Models and token budgets
+        - MCP tools and approvals
+        - Audit and observability
+        - CLI / kubectl plugin
+        - Install and packaging
+        - Something new
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered
+      description: Workarounds you use today, or other tools that do this.
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to help build it?
+      options:
+        - "Yes, I'd like to open a PR"
+        - Happy to test it
+        - Not right now

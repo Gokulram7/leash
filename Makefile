@@ -5,6 +5,9 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_TOOLS_VERSION ?= v0.18.0
 KUSTOMIZE_VERSION ?= v5.6.0
+ENVTEST ?= $(LOCALBIN)/setup-envtest
+ENVTEST_VERSION ?= release-0.21
+ENVTEST_K8S_VERSION ?= 1.33.0
 
 .PHONY: all
 all: build
@@ -47,6 +50,10 @@ vet: ## Run go vet.
 .PHONY: test
 test: manifests generate fmt vet ## Run unit tests.
 	go test ./... -coverprofile cover.out
+
+.PHONY: test-envtest
+test-envtest: manifests setup-envtest ## Run CRD validation and controller tests against a real API server.
+	KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test -tags envtest -count=1 -v ./internal/envtest/...
 
 ##@ Build
 
@@ -118,3 +125,8 @@ $(CONTROLLER_GEN): | $(LOCALBIN)
 kustomize: $(KUSTOMIZE)
 $(KUSTOMIZE): | $(LOCALBIN)
 	GOBIN=$(LOCALBIN) go install sigs.k8s.io/kustomize/kustomize/v5@$(KUSTOMIZE_VERSION)
+
+.PHONY: setup-envtest
+setup-envtest: $(ENVTEST)
+$(ENVTEST): | $(LOCALBIN)
+	GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(ENVTEST_VERSION)
