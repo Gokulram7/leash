@@ -1,24 +1,95 @@
 name: release
 
-# main  -> ghcr.io/simplyzee/leash:main (and :sha-<short>)
-# vX.Y.Z tag -> ghcr.io/simplyzee/leash:X.Y.Z, :X.Y, :latest, a GitHub release
-#               with install.yaml, and the Helm chart at
-#               oci://ghcr.io/simplyzee/charts/leash.
+# push to main      -> ghcr.io/simplyzee/leash:main (and :sha-<short>)
+# vX.Y.Z tag        -> full release (below)
+# "Run workflow"    -> creates the vX.Y.Z tag on main, then the full release
+#
+# A full release publishes ghcr.io/simplyzee/leash:X.Y.Z, :X.Y and :latest
+# (amd64 + arm64), a GitHub release with install.yaml, and the Helm chart at
+# oci://ghcr.io/simplyzee/charts/leash.
+#
+# Tags pushed with the workflow's own token don't start other workflows, so a
+# manual run does the whole release itself rather than relying on the tag push.
 on:
   push:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. v0.1.0. Creates the tag on the latest main."
+        required: true
+        type: string
 
 permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: v
+        name: Work out what this run publishes
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::Run releases from main (this run is on $GITHUB_REF)"; exit 1
+            fi
+            tag="$INPUT_VERSION"
+            [[ "$tag" == v* ]] || tag="v$tag"
+            if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::'$INPUT_VERSION' is not a version like v0.1.0"; exit 1
+            fi
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              echo "::error::Tag $tag already exists"; exit 1
+            fi
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "create=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+          t="$(grep '^tag=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)"
+          echo "version=${t#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Create the tag
+        if: steps.v.outputs.create == 'true'
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Leash $TAG"
+          git push origin "refs/tags/$TAG"
+          echo "Tagged $(git rev-parse --short HEAD) as $TAG" >> "$GITHUB_STEP_SUMMARY"
+
   image:
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag || github.sha }}
 
       - uses: docker/setup-buildx-action@v3
 
@@ -32,14 +103,18 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=branch,enable=${{ needs.prepare.outputs.release != 'true' }}
+            type=semver,pattern={{version}},value=${{ needs.prepare.outputs.tag }},enable=${{ needs.prepare.outputs.release == 'true' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.prepare.outputs.tag }},enable=${{ needs.prepare.outputs.release == 'true' }}
+            type=raw,value=latest,enable=${{ needs.prepare.outputs.release == 'true' }}
             type=sha
           labels: |
             org.opencontainers.image.title=Leash
             org.opencontainers.image.description=Guardrails for AI agents on Kubernetes
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version || 'main' }}
 
       - uses: docker/build-push-action@v6
         with:
@@ -52,11 +127,16 @@ jobs:
           cache-to: type=gha,mode=max
 
   github-release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: image
+    if: needs.prepare.outputs.release == 'true'
+    needs: [prepare, image]
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
 
       - uses: actions/setup-go@v5
         with:
@@ -65,22 +145,26 @@ jobs:
       - name: Render install.yaml
         run: |
           make kustomize
-          version="${GITHUB_REF_NAME#v}"
-          (cd config/default && ../../bin/kustomize edit set image "controller=ghcr.io/${GITHUB_REPOSITORY}:${version}")
+          (cd config/default && ../../bin/kustomize edit set image "controller=ghcr.io/${GITHUB_REPOSITORY}:${VERSION}")
           bin/kustomize build config/default > install.yaml
-          grep -q "ghcr.io/${GITHUB_REPOSITORY}:${version}" install.yaml
+          grep -q "ghcr.io/${GITHUB_REPOSITORY}:${VERSION}" install.yaml
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" install.yaml --verify-tag --generate-notes --title "Leash $GITHUB_REF_NAME"
+        run: gh release create "$TAG" install.yaml --verify-tag --generate-notes --title "Leash $TAG"
 
   chart:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: github-release
+    if: needs.prepare.outputs.release == 'true'
+    needs: [prepare, github-release]
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
 
       - uses: azure/setup-helm@v4
 
@@ -88,8 +172,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          helm package charts/leash --version "$version" --app-version "$version" -d dist
+          helm package charts/leash --version "$VERSION" --app-version "$VERSION" -d dist
           echo "$GH_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          helm push "dist/leash-${version}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
-          gh release upload "$GITHUB_REF_NAME" "dist/leash-${version}.tgz"
+          helm push "dist/leash-${VERSION}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
+          gh release upload "$TAG" "dist/leash-${VERSION}.tgz"

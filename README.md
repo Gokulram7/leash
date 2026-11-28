@@ -185,6 +185,12 @@ make docker-build docker-push IMG=ghcr.io/simplyzee/leash:dev
 make deploy IMG=ghcr.io/simplyzee/leash:dev
 ```
 
+### Releasing
+
+Actions → **release** → **Run workflow**, version `v0.1.0`. The run tags the
+latest `main`, then publishes the images, the GitHub release with
+`install.yaml`, and the Helm chart. Pushing a `v*` tag yourself does the same.
+
 ## Gotchas
 
 - **Search-path expansion.** With the default `ndots:5`, a pod resolving
