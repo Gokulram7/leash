@@ -71,12 +71,20 @@ Every step is an assertion: the same script runs in CI as the
 
 ## Install
 
-Each `vX.Y.Z` release publishes multi-arch images to `ghcr.io/simplyzee/leash`
-and an `install.yaml`:
+With Helm (see [chart docs](charts/leash/README.md) for Vault and gateway settings):
+
+```sh
+helm install leash oci://ghcr.io/simplyzee/charts/leash -n leash-system --create-namespace
+```
+
+Or plain manifests:
 
 ```sh
 kubectl apply --server-side -f https://github.com/simplyzee/leash/releases/latest/download/install.yaml
 ```
+
+Each `vX.Y.Z` release publishes multi-arch images to `ghcr.io/simplyzee/leash`,
+the chart to `oci://ghcr.io/simplyzee/charts/leash`, and `install.yaml`.
 
 ## Models, token budgets and MCP tools
 

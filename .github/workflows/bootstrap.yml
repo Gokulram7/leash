@@ -38,7 +38,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -- go.mod go.sum api config LICENSE
+          git add -A -- go.mod go.sum api config charts LICENSE
           if git diff --cached --quiet; then
             echo "Nothing to commit"
             exit 0
