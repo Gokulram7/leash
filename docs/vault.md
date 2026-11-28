@@ -1,0 +1,142 @@
+# Vault integration (AgentIdentity)
+
+An `AgentIdentity` gives agents short-lived Vault tokens, scoped to the secrets they
+need, that the `AgentPolicy` kill switch can cut off instantly.
+
+For each identity Leash manages three Vault objects, all named
+`leash.<namespace>.<identity>`:
+
+| Object | Purpose |
+|---|---|
+| ACL policy | `read` on each path in `spec.vault.secretPaths` |
+| Kubernetes auth role | Bound to the agent ServiceAccount and namespace. Tokens last `spec.vault.ttl` (default 15m) and can't be renewed past it |
+| Identity entity and alias | The entity the agents' tokens belong to. Disabled while the linked `AgentPolicy` is frozen |
+
+Disabling an entity makes Vault reject that entity's tokens on their next request,
+so there's no wait for TTLs to run out. Together with the network kill switch,
+freezing an agent cuts off both where it can connect and what it can authenticate as.
+
+## 1. Set up the Kubernetes auth method
+
+If you don't already have one:
+
+```sh
+vault auth enable kubernetes
+vault write auth/kubernetes/config kubernetes_host=https://kubernetes.default.svc
+```
+
+## 2. Give Leash its own Vault role
+
+Leash logs in with its ServiceAccount (`leash-controller-manager` in `leash-system`)
+and needs this policy:
+
+```hcl
+# Manage Leash's own policies and roles
+path "sys/policies/acl/leash.*"      { capabilities = ["create", "read", "update", "delete"] }
+path "auth/kubernetes/role/leash.*"  { capabilities = ["create", "read", "update", "delete"] }
+
+# Find the auth mount accessor (needed to create entity aliases)
+path "sys/auth"                      { capabilities = ["read", "sudo"] }
+
+# Entities: create, look up, enable/disable, delete
+path "identity/lookup/entity"        { capabilities = ["update"] }
+path "identity/entity"               { capabilities = ["create", "update"] }
+path "identity/entity/name/leash.*"  { capabilities = ["read"] }
+path "identity/entity/id/*"          { capabilities = ["read", "update", "delete"] }
+path "identity/entity-alias"         { capabilities = ["create", "update"] }
+```
+
+```sh
+vault policy write leash leash-operator.hcl
+vault write auth/kubernetes/role/leash \
+  bound_service_account_names=leash-controller-manager \
+  bound_service_account_namespaces=leash-system \
+  token_policies=leash \
+  token_ttl=1h
+```
+
+If your agents use a different auth mount, change `auth/kubernetes/` above to match.
+
+> **Trust boundary.** Leash can grant agents read access to any path except
+> `sys/`, `auth/` and `identity/`, and can disable any entity. Treat whoever can
+> create `AgentIdentity` objects, and Leash itself, as Vault administrators for
+> those paths. Restrict `AgentIdentity` creation with RBAC.
+
+## 3. Start Leash with Vault
+
+```yaml
+args:
+- --vault-addr=https://vault.vault.svc:8200
+- --vault-role=leash
+```
+
+TLS, namespaces and so on use the standard `VAULT_CACERT`, `VAULT_NAMESPACE`, etc.
+environment variables. For local development, `VAULT_TOKEN` skips the login.
+
+## 4. Create an identity
+
+```yaml
+apiVersion: leash.simplyzee.dev/v1alpha1
+kind: AgentIdentity
+metadata:
+  name: claude-agent
+  namespace: agents
+spec:
+  serviceAccountName: claude-agent
+  policyRef:
+    name: claude-agent
+  vault:
+    ttl: 15m
+    secretPaths:
+    - secret/data/agents/claude/github-token
+```
+
+```console
+$ kubectl get aid -n agents
+NAME           PHASE    SERVICEACCOUNT   VAULT ROLE                 AGE
+claude-agent   Active   claude-agent     leash.agents.claude-agent  1m
+```
+
+## 5. Log in from the agent
+
+Run the agent pods as the ServiceAccount, then log in with the role from
+`status.vault.role`:
+
+```sh
+vault write auth/kubernetes/login \
+  role=leash.agents.claude-agent \
+  jwt=@/var/run/secrets/kubernetes.io/serviceaccount/token
+```
+
+Vault Agent, the Vault CSI provider and Vault Secrets Operator all work with the
+same role. If the agent's egress is restricted by an `AgentPolicy`, allow Vault in
+it, for example:
+
+```yaml
+egress:
+  endpoints:
+  - namespace: vault
+    selector:
+      matchLabels:
+        app.kubernetes.io/name: vault
+    ports: [8200]
+```
+
+## Kill switch
+
+```sh
+kubectl -n agents patch agp claude-agent --type merge -p '{"spec":{"frozen":true}}'
+```
+
+The `AgentPolicy` denies all egress, and every `AgentIdentity` that references it
+disables its Vault entity. Both report `Frozen`. Unfreeze to restore both.
+
+## Notes
+
+- **Existing entities.** If an agent logged in before the identity existed, Vault
+  already made an entity for it. Leash adopts it (`status.vault.entityManaged: false`)
+  and, on deletion, re-enables it rather than deleting it.
+- **Changing the ServiceAccount or auth mount** removes the old role and entity and
+  creates new ones.
+- **Leash without Vault.** Identities with `spec.vault` report `Ready=False` with reason
+  `VaultNotConfigured`. ServiceAccounts are still managed.

@@ -2,9 +2,12 @@
 
 **kagent and agent-sandbox run your agents. Leash keeps them on a leash.**
 
-Leash is a Kubernetes operator that puts guardrails around AI agent workloads. You
-write one `AgentPolicy` per agent: which destinations it may reach, plus a kill
-switch. Leash turns it into network policy on whatever your cluster runs.
+Leash is a Kubernetes operator that puts guardrails around AI agent workloads:
+
+- **`AgentPolicy`:** which destinations an agent may reach, plus a kill switch.
+  Leash turns it into network policy on whatever your cluster runs.
+- **`AgentIdentity`:** a scoped ServiceAccount and short-lived Vault tokens for
+  exactly the secrets the agent needs. The same kill switch disables them instantly.
 
 ```yaml
 apiVersion: leash.simplyzee.dev/v1alpha1
@@ -33,6 +36,30 @@ stops, DNS included.
 
 Leash works with any agent runtime that runs as pods (kagent, agent-sandbox
 `Sandbox`es, your own Deployments), because it selects agents by label.
+
+## Vault credentials
+
+```yaml
+apiVersion: leash.simplyzee.dev/v1alpha1
+kind: AgentIdentity
+metadata:
+  name: claude-agent
+  namespace: agents
+spec:
+  serviceAccountName: claude-agent
+  policyRef:
+    name: claude-agent                  # freezing this policy also cuts Vault access
+  vault:
+    ttl: 15m
+    secretPaths:
+    - secret/data/agents/claude/github-token
+```
+
+Leash writes a read-only Vault policy and a Kubernetes auth role bound to the
+ServiceAccount, and pre-creates the agent's Vault identity entity. When the linked
+`AgentPolicy` is frozen, Leash disables that entity, so Vault rejects every token
+the agent holds straight away. Setup, operator permissions and the trust model are
+in [docs/vault.md](docs/vault.md).
 
 ## Network backends
 
@@ -64,11 +91,12 @@ The backend is chosen once, at startup. If you install Cilium later, restart Lea
 
 ## Getting started
 
-Requirements: Go 1.24+, kubectl, a cluster (kind works; install Cilium for the full feature set).
+Requirements: Go 1.24+, kubectl, a cluster (kind works; install Cilium for the full feature set, and Vault for `AgentIdentity`).
 
 ```sh
 make bootstrap     # first run: go mod tidy, generate deepcopy, CRDs and RBAC. Commit the result.
 make test
+VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=root go test -tags integration ./internal/vault/...   # needs `vault server -dev -dev-root-token-id=root`
 make install       # CRDs
 make run           # run the controller locally against your kubeconfig
 ```
@@ -94,7 +122,7 @@ kubectl -n agents exec deploy/claude-agent -- curl -sS --max-time 5 https://exam
 # Watch the drops live (Cilium)
 hubble observe --namespace agents --verdict DROPPED
 
-# Kill switch
+# Kill switch (network, plus Vault for any AgentIdentity with policyRef: claude-agent)
 kubectl -n agents patch agp claude-agent --type merge -p '{"spec":{"frozen":true}}'
 kubectl -n agents get events --field-selector reason=Frozen
 ```
@@ -115,12 +143,13 @@ kubectl -n agents get events --field-selector reason=Frozen
 | Kind            | Status    | What it does |
 |-----------------|-----------|--------------|
 | `AgentPolicy`   | v1alpha1  | Egress allowlist and kill switch |
-| `AgentIdentity` | preview   | ServiceAccount and Vault short-lived credential binding. The API is stored; the controller lands in M2 |
+| `AgentIdentity` | v1alpha1  | ServiceAccount, scoped short-lived Vault tokens, and Vault kill switch |
 
 ## Roadmap
 
 - [x] **M1:** `AgentPolicy` egress allowlist and kill switch (Cilium, with NetworkPolicy fallback)
-- [ ] **M2:** `AgentIdentity`, per-run Vault dynamic credentials revoked when the run ends or the agent is frozen
+- [x] **M2:** `AgentIdentity`, scoped short-lived Vault tokens, Vault entity disabled when the agent is frozen
+- [ ] Revoke an agent's tokens when its pod exits; flag agent pods not running as their identity's ServiceAccount
 - [ ] **M3:** LLM/MCP proxy sidecar: token budgets, model allowlist, MCP tool gating, approval via Slack
 - [ ] **M4:** `AgentRun` audit trail to Loki and a Grafana dashboard
 - [ ] Freeze also scales agents to zero and revokes leases; `kubectl leash freeze` plugin
