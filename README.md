@@ -13,6 +13,10 @@
 
 <p align="center"><b>kagent and agent-sandbox run your agents. Leash keeps them on a leash.</b></p>
 
+<p align="center">
+  <a href="docs/assets/leash-launch-film.mp4"><img alt="Watch the 60-second Leash launch film" src="docs/assets/launch-film-poster.jpg" width="720"></a>
+</p>
+
 Leash is a Kubernetes operator that puts guardrails around AI agent workloads:
 
 - **`AgentPolicy`:** which destinations an agent may reach, plus a kill switch.
