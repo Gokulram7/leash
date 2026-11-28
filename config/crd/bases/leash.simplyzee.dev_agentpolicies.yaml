@@ -1,0 +1,380 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.18.0
+  name: agentpolicies.leash.simplyzee.dev
+spec:
+  group: leash.simplyzee.dev
+  names:
+    categories:
+    - leash
+    kind: AgentPolicy
+    listKind: AgentPolicyList
+    plural: agentpolicies
+    shortNames:
+    - agp
+    singular: agentpolicy
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.backend
+      name: Backend
+      type: string
+    - jsonPath: .spec.frozen
+      name: Frozen
+      type: boolean
+    - jsonPath: .status.conditions[?(@.type=="Degraded")].status
+      name: Degraded
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: 'AgentPolicy keeps a set of AI agent pods on a leash: an egress
+          allowlist and a kill switch.'
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: AgentPolicySpec defines what a set of AI agent pods is allowed
+              to do.
+            properties:
+              agentSelector:
+                description: AgentSelector selects the agent pods, in this namespace,
+                  that the policy applies to.
+                properties:
+                  matchExpressions:
+                    description: matchExpressions is a list of label selector requirements.
+                      The requirements are ANDed.
+                    items:
+                      description: |-
+                        A label selector requirement is a selector that contains values, a key, and an operator that
+                        relates the key and values.
+                      properties:
+                        key:
+                          description: key is the label key that the selector applies
+                            to.
+                          type: string
+                        operator:
+                          description: |-
+                            operator represents a key's relationship to a set of values.
+                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                          type: string
+                        values:
+                          description: |-
+                            values is an array of string values. If the operator is In or NotIn,
+                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                            the values array must be empty. This array is replaced during a strategic
+                            merge patch.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - key
+                      - operator
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  matchLabels:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                    type: object
+                type: object
+                x-kubernetes-map-type: atomic
+              egress:
+                description: |-
+                  Egress is the allowlist of destinations the agents may reach.
+                  Anything not listed is denied. With the Cilium backend this includes DNS
+                  lookups of names that are not listed.
+                properties:
+                  cidrs:
+                    description: |-
+                      CIDRs the agents may connect to. Works on every backend, so use these to pin
+                      external destinations when Cilium is not available.
+                    items:
+                      description: CIDRRule allows egress to an IP range.
+                      properties:
+                        cidr:
+                          description: CIDR to allow, for example 160.79.104.0/23.
+                          minLength: 1
+                          type: string
+                        except:
+                          description: Except lists sub-ranges of CIDR to keep blocked.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        ports:
+                          description: Ports allowed (TCP). Empty means all ports.
+                          items:
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - cidr
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  dns:
+                    description: |-
+                      DNS identifies the cluster DNS pods. Defaults to pods labelled
+                      k8s-app=kube-dns in kube-system (CoreDNS on most distributions, including EKS).
+                    properties:
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        description: MatchLabels selects the DNS pods. Defaults to
+                          k8s-app=kube-dns.
+                        type: object
+                      namespace:
+                        description: Namespace the DNS pods run in. Defaults to kube-system.
+                        type: string
+                    type: object
+                  endpoints:
+                    description: Endpoints are in-cluster pods the agents may connect
+                      to, such as MCP servers.
+                    items:
+                      description: EndpointRule allows egress to pods in the cluster.
+                      properties:
+                        namespace:
+                          description: Namespace of the target pods. Defaults to the
+                            policy's namespace.
+                          type: string
+                        ports:
+                          description: Ports allowed (TCP). Empty means all ports.
+                          items:
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        selector:
+                          description: Selector selects the target pods within Namespace.
+                          properties:
+                            matchExpressions:
+                              description: matchExpressions is a list of label selector
+                                requirements. The requirements are ANDed.
+                              items:
+                                description: |-
+                                  A label selector requirement is a selector that contains values, a key, and an operator that
+                                  relates the key and values.
+                                properties:
+                                  key:
+                                    description: key is the label key that the selector
+                                      applies to.
+                                    type: string
+                                  operator:
+                                    description: |-
+                                      operator represents a key's relationship to a set of values.
+                                      Valid operators are In, NotIn, Exists and DoesNotExist.
+                                    type: string
+                                  values:
+                                    description: |-
+                                      values is an array of string values. If the operator is In or NotIn,
+                                      the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                      the values array must be empty. This array is replaced during a strategic
+                                      merge patch.
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                required:
+                                - key
+                                - operator
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            matchLabels:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                operator is "In", and the values array contains only "value". The requirements are ANDed.
+                              type: object
+                          type: object
+                          x-kubernetes-map-type: atomic
+                      required:
+                      - selector
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  fqdns:
+                    description: |-
+                      FQDNs the agents may connect to, such as a model provider API.
+                      Requires the Cilium backend. On the Kubernetes NetworkPolicy backend these
+                      rules cannot be expressed and are blocked; the policy reports Degraded.
+                    items:
+                      description: FQDNRule allows egress to a DNS name. Exactly one
+                        of matchName or matchPattern must be set.
+                      properties:
+                        matchName:
+                          description: MatchName is an exact DNS name, for example
+                            api.anthropic.com.
+                          pattern: ^[-a-zA-Z0-9_.]+$
+                          type: string
+                        matchPattern:
+                          description: |-
+                            MatchPattern is a DNS name with wildcards, for example *.githubusercontent.com.
+                            In Cilium, * matches within a single DNS label.
+                          pattern: ^[-a-zA-Z0-9_.*]+$
+                          type: string
+                        ports:
+                          description: Ports allowed (TCP). Defaults to 443.
+                          items:
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      type: object
+                      x-kubernetes-validations:
+                      - message: exactly one of matchName or matchPattern must be
+                          set
+                        rule: has(self.matchName) != has(self.matchPattern)
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+              frozen:
+                description: |-
+                  Frozen is the kill switch. When true, all egress from the selected agents is
+                  denied, including DNS, regardless of the allowlist.
+                type: boolean
+            required:
+            - agentSelector
+            type: object
+            x-kubernetes-validations:
+            - message: agentSelector must not be empty; an empty selector would leash
+                every pod in the namespace
+              rule: (has(self.agentSelector.matchLabels) && size(self.agentSelector.matchLabels)
+                > 0) || (has(self.agentSelector.matchExpressions) && size(self.agentSelector.matchExpressions)
+                > 0)
+          status:
+            description: AgentPolicyStatus defines the observed state of AgentPolicy.
+            properties:
+              backend:
+                description: 'Backend is the network backend enforcing this policy:
+                  cilium or kubernetes.'
+                type: string
+              conditions:
+                description: 'Conditions: Ready and Degraded.'
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              frozenAt:
+                description: FrozenAt is when the kill switch was last engaged.
+                format: date-time
+                type: string
+              networkPolicy:
+                description: NetworkPolicy is the name of the generated CiliumNetworkPolicy
+                  or NetworkPolicy.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the spec generation last reconciled.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is Enforced, Frozen or Error.
+                enum:
+                - Enforced
+                - Frozen
+                - Error
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
