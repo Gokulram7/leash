@@ -42,7 +42,7 @@ $ kubectl leash deny merge-pull-request-x7k2p -n agents --reason "not on a Frida
 
 $ kubectl leash freeze claude-agent -n agents
 AgentPolicy claude-agent is Frozen: all egress from its agents is denied (cilium network policy).
-AgentIdentity claude-agent: Vault entity is disabled once the operator reconciles it (phase Active).
+AgentIdentity claude-agent is Frozen: its Vault entity is disabled, so tokens it already issued are rejected.
 
 $ kubectl leash unfreeze claude-agent -n agents
 ```

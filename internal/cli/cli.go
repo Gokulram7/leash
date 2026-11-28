@@ -485,10 +485,15 @@ func (env *Env) reportIdentities(ctx context.Context, policy types.NamespacedNam
 		if id.Spec.PolicyRef == nil || id.Spec.PolicyRef.Name != policy.Name || id.Spec.Vault == nil {
 			continue
 		}
-		if frozen {
-			fmt.Fprintf(env.Out, "AgentIdentity %s: Vault entity is disabled once the operator reconciles it (phase %s).\n", id.Name, dash(id.Status.Phase))
-		} else {
-			fmt.Fprintf(env.Out, "AgentIdentity %s: Vault entity is re-enabled once the operator reconciles it (phase %s).\n", id.Name, dash(id.Status.Phase))
+		switch {
+		case frozen && id.Status.Phase == leashv1alpha1.PhaseFrozen:
+			fmt.Fprintf(env.Out, "AgentIdentity %s is Frozen: its Vault entity is disabled, so tokens it already issued are rejected.\n", id.Name)
+		case frozen:
+			fmt.Fprintf(env.Out, "AgentIdentity %s: its Vault entity will be disabled when the operator reconciles it (phase %s).\n", id.Name, dash(id.Status.Phase))
+		case id.Status.Phase == leashv1alpha1.PhaseActive:
+			fmt.Fprintf(env.Out, "AgentIdentity %s is Active: its Vault entity is enabled again.\n", id.Name)
+		default:
+			fmt.Fprintf(env.Out, "AgentIdentity %s: its Vault entity will be re-enabled when the operator reconciles it (phase %s).\n", id.Name, dash(id.Status.Phase))
 		}
 	}
 	return nil
