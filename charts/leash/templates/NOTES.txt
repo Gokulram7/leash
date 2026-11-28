@@ -1,0 +1,24 @@
+Leash {{ .Chart.AppVersion }} is installed in {{ .Release.Namespace }}.
+
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+
+Network backend: {{ .Values.controller.networkBackend }} (auto picks Cilium when it is installed).
+{{- if .Values.gateway.enabled }}
+
+Gateway: http://{{ include "leash.gateway.name" . }}.{{ .Release.Namespace }}.svc.{{ .Values.controller.clusterDomain }}:{{ .Values.gateway.port }}
+  Anthropic SDK:  ANTHROPIC_BASE_URL=http://{{ include "leash.gateway.name" . }}.{{ .Release.Namespace }}.svc.{{ .Values.controller.clusterDomain }}:{{ .Values.gateway.port }}/anthropic
+  MCP server X:   http://{{ include "leash.gateway.name" . }}.{{ .Release.Namespace }}.svc.{{ .Values.controller.clusterDomain }}:{{ .Values.gateway.port }}/mcp/X
+{{- if not (include "leash.gateway.secretName" .) }}
+  No provider credentials configured: agents' own API keys pass through.
+  Set gateway.credentials.existingSecret to have the gateway hold the keys.
+{{- end }}
+{{- end }}
+{{- if .Values.vault.enabled }}
+
+Vault: {{ .Values.vault.address }} (role {{ .Values.vault.role }}). Set up the Vault side as described in docs/vault.md.
+{{- else }}
+
+Vault integration is off: AgentIdentities with spec.vault will report VaultNotConfigured.
+{{- end }}
+
+Next: write an AgentPolicy for your agents. https://github.com/simplyzee/leash#readme

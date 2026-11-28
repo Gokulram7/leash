@@ -21,7 +21,7 @@ jobs:
       - name: Check generated files are up to date
         run: |
           go mod tidy
-          make generate manifests
+          make generate manifests chart-sync
           if ! git diff --exit-code; then
             echo "::error::Generated files are stale. Run 'make bootstrap' (or the bootstrap workflow) and commit the result."
             exit 1
@@ -39,6 +39,34 @@ jobs:
           bin/kustomize build config/default > /tmp/install.yaml
           if grep -n 'image: controller' /tmp/install.yaml; then
             echo "::error::a Deployment still uses the 'controller' placeholder image"; exit 1
+          fi
+
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Lint
+        run: |
+          helm lint charts/leash
+          helm lint charts/leash --set vault.enabled=true --set vault.address=https://vault:8200 \
+            --set gateway.credentials.values.ANTHROPIC_API_KEY=x
+
+      - name: Render
+        run: |
+          helm template leash charts/leash -n leash-system > /tmp/default.yaml
+          helm template leash charts/leash -n leash-system --set gateway.enabled=false > /tmp/no-gateway.yaml
+          helm template leash charts/leash -n leash-system --set vault.enabled=true --set vault.address=https://vault:8200 \
+            --set gateway.credentials.existingSecret=creds > /tmp/vault.yaml
+          grep -q -- '--gateway-label=app.kubernetes.io/name=leash-gateway' /tmp/default.yaml
+          grep -q -- '--gateway-namespace=$' /tmp/no-gateway.yaml
+          if grep -q '"/gateway"' /tmp/no-gateway.yaml; then echo "::error::gateway rendered while disabled"; exit 1; fi
+          grep -q -- '--vault-addr=https://vault:8200' /tmp/vault.yaml
+          grep -q 'name: creds' /tmp/vault.yaml
+          if helm template leash charts/leash --set vault.enabled=true 2>/dev/null; then
+            echo "::error::vault.enabled without vault.address should fail"; exit 1
           fi
 
   vault-integration:

@@ -1,0 +1,109 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "leash.controller.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "leash.labels" . | nindent 4 }}
+    {{- include "leash.controller.selectorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.controller.replicas }}
+  selector:
+    matchLabels:
+      {{- include "leash.controller.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "leash.controller.selectorLabels" . | nindent 8 }}
+        {{- with .Values.controller.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.controller.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "leash.controller.name" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: manager
+          image: {{ include "leash.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/manager"]
+          args:
+            {{- if .Values.controller.leaderElect }}
+            - --leader-elect
+            {{- end }}
+            - --health-probe-bind-address=:8081
+            - --metrics-bind-address=:8080
+            - --network-backend={{ .Values.controller.networkBackend }}
+            - --cluster-domain={{ .Values.controller.clusterDomain }}
+            - --zap-log-level={{ .Values.controller.logLevel }}
+            {{- if .Values.gateway.enabled }}
+            - --gateway-namespace={{ .Release.Namespace }}
+            - --gateway-label=app.kubernetes.io/name={{ include "leash.gateway.name" . }}
+            - --gateway-port={{ .Values.gateway.port }}
+            {{- else }}
+            - --gateway-namespace=
+            {{- end }}
+            {{- if .Values.vault.enabled }}
+            {{- if not .Values.vault.address }}
+            {{- fail "vault.address is required when vault.enabled is true" }}
+            {{- end }}
+            - --vault-addr={{ .Values.vault.address }}
+            - --vault-auth-mount={{ .Values.vault.authMount }}
+            - --vault-role={{ .Values.vault.role }}
+            {{- end }}
+            {{- with .Values.controller.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- $env := concat (.Values.controller.extraEnv | default list) (ternary .Values.vault.extraEnv list .Values.vault.enabled) }}
+          {{- with $env }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: metrics
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.controller.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- if and .Values.vault.enabled .Values.vault.extraVolumeMounts }}
+          volumeMounts:
+            {{- toYaml .Values.vault.extraVolumeMounts | nindent 12 }}
+          {{- end }}
+      {{- if and .Values.vault.enabled .Values.vault.extraVolumes }}
+      volumes:
+        {{- toYaml .Values.vault.extraVolumes | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 10

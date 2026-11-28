@@ -1,0 +1,104 @@
+# -- Image for both the controller and the gateway (same image, different binary).
+image:
+  repository: ghcr.io/simplyzee/leash
+  # -- Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# -- Labels added to every resource.
+commonLabels: {}
+
+controller:
+  replicas: 1
+  # -- Needed when replicas > 1.
+  leaderElect: true
+  # -- auto (Cilium if present, else Kubernetes NetworkPolicy), cilium or kubernetes.
+  networkBackend: auto
+  clusterDomain: cluster.local
+  logLevel: info
+  extraArgs: []
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      memory: 128Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  serviceAccount:
+    annotations: {}
+
+# -- AgentIdentity Vault integration. See docs/vault.md for the Vault side.
+vault:
+  enabled: false
+  # -- For example https://vault.vault.svc:8200
+  address: ""
+  # -- Kubernetes auth mount Leash itself logs in with.
+  authMount: kubernetes
+  # -- Vault role Leash itself logs in as.
+  role: leash
+  # -- Extra environment, for example VAULT_CACERT or VAULT_NAMESPACE.
+  extraEnv: []
+  # -- Volumes and mounts, for example a CA bundle.
+  extraVolumes: []
+  extraVolumeMounts: []
+
+# -- The Leash gateway: model allowlists, token budgets, MCP tool rules, approvals.
+gateway:
+  enabled: true
+  # -- Keep at 1: token budgets are counted in memory.
+  replicas: 1
+  port: 8080
+  metricsPort: 9090
+  usageFlushInterval: 15s
+  approvalPollInterval: 2s
+  logLevel: info
+  # -- Provider and MCP server registry (docs/gateway.md).
+  config:
+    providers:
+      anthropic:
+        url: https://api.anthropic.com
+      openai:
+        url: https://api.openai.com
+    mcpServers: {}
+  # -- Provider keys and SLACK_WEBHOOK_URL, exposed to the gateway as environment.
+  credentials:
+    # -- Use an existing Secret (recommended).
+    existingSecret: ""
+    # -- Or let the chart create one from these values.
+    values: {}
+  service:
+    type: ClusterIP
+    annotations: {}
+  extraArgs: []
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  serviceAccount:
+    annotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]

@@ -16,15 +16,21 @@ help: ## Show this help.
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
 
 .PHONY: bootstrap
-bootstrap: ## First run after cloning: resolve modules, generate code, CRDs and RBAC.
+bootstrap: ## First run after cloning: resolve modules, generate code, CRDs, RBAC and chart files.
 	go mod tidy
-	$(MAKE) generate manifests
+	$(MAKE) generate manifests chart-sync
 
 ##@ Development
 
 .PHONY: manifests
 manifests: controller-gen ## Generate CRDs and RBAC from kubebuilder markers.
 	$(CONTROLLER_GEN) rbac:roleName=manager-role crd paths="./..." output:crd:artifacts:config=config/crd/bases
+
+.PHONY: chart-sync
+chart-sync: manifests ## Copy generated CRDs and controller RBAC into the Helm chart.
+	rm -f charts/leash/crds/*.yaml
+	cp config/crd/bases/*.yaml charts/leash/crds/
+	cp config/rbac/role.yaml charts/leash/files/controller-role.yaml
 
 .PHONY: generate
 generate: controller-gen ## Generate DeepCopy methods.

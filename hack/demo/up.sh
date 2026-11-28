@@ -10,6 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 CLUSTER=${CLUSTER:-leash-demo}
+INSTALL=${INSTALL:-kustomize}         # kustomize | helm
 CILIUM_VERSION=${CILIUM_VERSION:-}   # empty: latest
 KUSTOMIZE=${KUSTOMIZE:-bin/kustomize}
 
@@ -64,9 +65,14 @@ step "Mock model provider and MCP server"
 kubectl apply -f hack/demo/upstreams.yaml
 kubectl -n upstreams rollout status deploy/mock-upstream --timeout=3m
 
-step "Leash"
-[[ -x "$KUSTOMIZE" ]] || make kustomize >/dev/null
-"$KUSTOMIZE" build hack/demo/overlay | kubectl apply --server-side -f -
+step "Leash (installed with $INSTALL)"
+if [[ $INSTALL == helm ]]; then
+  helm upgrade --install leash charts/leash -n leash-system --create-namespace \
+    -f hack/demo/helm-values.yaml --wait --timeout 5m
+else
+  [[ -x "$KUSTOMIZE" ]] || make kustomize >/dev/null
+  "$KUSTOMIZE" build hack/demo/overlay | kubectl apply --server-side -f -
+fi
 kubectl -n leash-system rollout status deploy/leash-controller-manager --timeout=3m
 kubectl -n leash-system rollout status deploy/leash-gateway --timeout=3m
 

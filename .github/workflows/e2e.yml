@@ -17,8 +17,15 @@ concurrency:
 
 jobs:
   demo:
+    name: demo (${{ matrix.install }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        install: [kustomize, helm]
+    env:
+      INSTALL: ${{ matrix.install }}
     steps:
       - uses: actions/checkout@v4
 
