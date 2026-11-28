@@ -44,6 +44,7 @@ func IndexPodIPs(obj client.Object) []string {
 // Caller is the agent behind a request.
 type Caller struct {
 	Pod    types.NamespacedName
+	PodUID types.UID
 	Policy *leashv1alpha1.AgentPolicy
 }
 
@@ -104,7 +105,7 @@ func (r *KubeResolver) Resolve(ctx context.Context, ip string) (*Caller, error) 
 	case 0:
 		return nil, &CallerError{fmt.Sprintf("pod %s is not selected by any AgentPolicy", key)}
 	case 1:
-		return &Caller{Pod: key, Policy: matched[0]}, nil
+		return &Caller{Pod: key, PodUID: pod.UID, Policy: matched[0]}, nil
 	default:
 		names := make([]string, 0, len(matched))
 		for _, p := range matched {

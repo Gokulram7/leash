@@ -34,6 +34,13 @@ rules:
   - apiGroups: ["leash.simplyzee.dev"]
     resources: ["toolapprovals"]
     verbs: ["create", "get", "list", "watch"]
+  # Record what each agent did.
+  - apiGroups: ["leash.simplyzee.dev"]
+    resources: ["agentruns"]
+    verbs: ["create", "get", "delete"]
+  - apiGroups: ["leash.simplyzee.dev"]
+    resources: ["agentruns/status"]
+    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -125,6 +132,7 @@ spec:
             - --usage-flush-interval={{ .Values.gateway.usageFlushInterval }}
             - --approval-poll-interval={{ .Values.gateway.approvalPollInterval }}
             - --zap-log-level={{ .Values.gateway.logLevel }}
+            - --audit-log={{ .Values.audit.log }}
             {{- with .Values.gateway.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

@@ -21,6 +21,8 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/simplyzee/leash/internal/audit"
 )
 
 const (
@@ -59,7 +61,9 @@ type Server struct {
 	Budget   *Budget
 	Approver Approver
 	Metrics  *Metrics
-	Log      logr.Logger
+	// Audit receives every decision; nothing is recorded if nil.
+	Audit audit.Sink
+	Log   logr.Logger
 	// Transport for upstream requests; http.DefaultTransport if nil.
 	Transport http.RoundTripper
 	now       func() time.Time
@@ -76,6 +80,20 @@ func (s *Server) count(c *Caller, kind, outcome string) {
 	if s.Metrics != nil {
 		s.Metrics.Requests.WithLabelValues(c.Pod.Namespace, c.Policy.Name, kind, outcome).Inc()
 	}
+}
+
+// record sends an audit event for the caller.
+func (s *Server) record(c *Caller, e audit.Event) {
+	if s.Audit == nil {
+		return
+	}
+	e.Source = "gateway"
+	e.Time = s.clock()
+	e.Namespace = c.Pod.Namespace
+	e.Pod = c.Pod.Name
+	e.PodUID = string(c.PodUID)
+	e.Policy = c.Policy.Name
+	s.Audit.Record(e)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -149,11 +167,13 @@ func (s *Server) serveModel(w http.ResponseWriter, r *http.Request, c *Caller, p
 		if ok, reason := ModelAllowed(c.Policy, model); !ok {
 			log.Info("model call refused", "model", model, "reason", reason)
 			s.count(c, "model", "denied")
+			s.record(c, audit.Event{Action: audit.ActionModelCall, Decision: audit.Denied, Provider: provider, Model: model, Reason: reason})
 			writeHTTPError(w, http.StatusForbidden, "permission_error", "Leash: "+reason)
 			return
 		}
 	} else if ok, reason := ModelAPIAllowed(c.Policy); !ok {
 		s.count(c, "model", "denied")
+		s.record(c, audit.Event{Action: audit.ActionModelCall, Decision: audit.Denied, Provider: provider, Reason: reason})
 		writeHTTPError(w, http.StatusForbidden, "permission_error", "Leash: "+reason)
 		return
 	}
@@ -164,12 +184,15 @@ func (s *Server) serveModel(w http.ResponseWriter, r *http.Request, c *Caller, p
 		w.Header().Set("Retry-After", strconv.Itoa(int(midnight.Sub(now).Seconds())+1))
 		log.Info("model call refused: budget exhausted", "used", used, "limit", limit)
 		s.count(c, "model", "budget_exhausted")
+		s.record(c, audit.Event{Action: audit.ActionModelCall, Decision: audit.BudgetExhausted, Provider: provider, Model: model,
+			Reason: fmt.Sprintf("daily token budget exhausted (%d of %d tokens used)", used, limit)})
 		writeHTTPError(w, http.StatusTooManyRequests, "rate_limit_error",
 			fmt.Sprintf("Leash: daily token budget exhausted (%d of %d tokens used); it resets at midnight UTC", used, limit))
 		return
 	}
 
 	s.count(c, "model", "allowed")
+	s.record(c, audit.Event{Action: audit.ActionModelCall, Decision: audit.Allowed, Provider: provider, Model: model})
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			route(pr, up, rest)
@@ -178,6 +201,10 @@ func (s *Server) serveModel(w http.ResponseWriter, r *http.Request, c *Caller, p
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Body = newMeteredBody(resp.Body, isEventStream(resp.Header), func(u Usage) {
 				s.Budget.Add(c.Policy, u.Input, u.Output)
+				if u.Input > 0 || u.Output > 0 {
+					s.record(c, audit.Event{Action: audit.ActionModelUsage, Provider: provider, Model: model,
+						InputTokens: u.Input, OutputTokens: u.Output})
+				}
 				if s.Metrics != nil && (u.Input > 0 || u.Output > 0) {
 					s.Metrics.Tokens.WithLabelValues(c.Pod.Namespace, c.Policy.Name, provider, model, "input").Add(float64(u.Input))
 					s.Metrics.Tokens.WithLabelValues(c.Pod.Namespace, c.Policy.Name, provider, model, "output").Add(float64(u.Output))
@@ -270,11 +297,13 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, c *Caller, ser
 	if ok, reason := ServerAllowed(c.Policy, server); !ok {
 		log.Info("MCP request refused", "reason", reason)
 		s.count(c, "mcp", "denied")
+		s.record(c, audit.Event{Action: audit.ActionMCPAccess, Decision: audit.Denied, Server: server, Reason: reason})
 		writeRPCError(w, http.StatusForbidden, nil, "Leash: "+reason)
 		return
 	}
 
 	filterList := false
+	var calls []string // tools/call names in this request, audited once it is let through
 	if r.Method == http.MethodPost {
 		body, err := readBody(r)
 		if err != nil {
@@ -301,10 +330,12 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, c *Caller, ser
 				case Deny:
 					log.Info("tool call refused", "tool", params.Name, "reason", reason)
 					s.count(c, "mcp", "denied")
+					s.record(c, audit.Event{Action: audit.ActionMCPCall, Decision: audit.Denied, Server: server, Tool: params.Name, Reason: reason})
 					writeRPCError(w, http.StatusOK, m.ID, "Leash: "+reason)
 					return
 				case NeedsApproval:
 					log.Info("tool call waiting for approval", "tool", params.Name)
+					s.record(c, audit.Event{Action: audit.ActionMCPCall, Decision: audit.ApprovalRequested, Server: server, Tool: params.Name})
 					approved, why, err := s.Approver.Approve(r.Context(), ApprovalRequest{
 						Caller: c, Server: server, Tool: params.Name, Arguments: params.Arguments,
 						Timeout: approvalTimeout(c.Policy),
@@ -312,23 +343,30 @@ func (s *Server) serveMCP(w http.ResponseWriter, r *http.Request, c *Caller, ser
 					if err != nil {
 						log.Error(err, "approval failed", "tool", params.Name)
 						s.count(c, "mcp", "approval_error")
+						s.record(c, audit.Event{Action: audit.ActionMCPCall, Decision: audit.ApprovalError, Server: server, Tool: params.Name, Reason: err.Error()})
 						writeRPCError(w, http.StatusOK, m.ID, "Leash: approval failed")
 						return
 					}
 					if !approved {
 						log.Info("tool call not approved", "tool", params.Name, "reason", why)
 						s.count(c, "mcp", "approval_denied")
+						s.record(c, audit.Event{Action: audit.ActionMCPCall, Decision: audit.ApprovalDenied, Server: server, Tool: params.Name, Reason: why})
 						writeRPCError(w, http.StatusOK, m.ID, "Leash: "+why)
 						return
 					}
 					log.Info("tool call approved", "tool", params.Name)
 					s.count(c, "mcp", "approved")
+					s.record(c, audit.Event{Action: audit.ActionMCPCall, Decision: audit.Approved, Server: server, Tool: params.Name})
 				}
+				calls = append(calls, params.Name)
 			}
 		}
 	}
 
 	s.count(c, "mcp", "allowed")
+	for _, tool := range calls {
+		s.record(c, audit.Event{Action: audit.ActionMCPCall, Decision: audit.Allowed, Server: server, Tool: tool})
+	}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			route(pr, up, rest)

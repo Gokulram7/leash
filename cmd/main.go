@@ -8,6 +8,7 @@ import (
 	"flag"
 	"os"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -19,6 +20,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	leashv1alpha1 "github.com/simplyzee/leash/api/v1alpha1"
+	"github.com/simplyzee/leash/internal/audit"
 	"github.com/simplyzee/leash/internal/controller"
 	"github.com/simplyzee/leash/internal/vault"
 )
@@ -47,6 +49,8 @@ func main() {
 		gatewayNamespace     string
 		gatewayLabel         string
 		gatewayPort          int
+		runRetention         time.Duration
+		auditLog             bool
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to. Use 0 to disable.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
@@ -63,6 +67,8 @@ func main() {
 		"Namespace of the Leash gateway. Policies with spec.models or spec.mcp are allowed egress to it. Empty disables.")
 	flag.StringVar(&gatewayLabel, "gateway-label", "app.kubernetes.io/name=leash-gateway", "Label (key=value) selecting the gateway pods.")
 	flag.IntVar(&gatewayPort, "gateway-port", 8080, "Gateway port.")
+	flag.DurationVar(&runRetention, "agentrun-retention", controller.DefaultRunRetention, "How long a Completed AgentRun is kept.")
+	flag.BoolVar(&auditLog, "audit-log", true, "Write kill-switch changes as JSON audit lines to stdout.")
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -100,6 +106,11 @@ func main() {
 		setupLog.Info("Cilium not in use: FQDN rules will be blocked and reported as Degraded; use egress.cidrs for external destinations")
 	}
 
+	var auditSink audit.Sink = audit.Discard{}
+	if auditLog {
+		auditSink = audit.NewWriter(os.Stdout, "operator")
+	}
+
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
@@ -117,8 +128,18 @@ func main() {
 		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorderFor("leash"),
 		Backend:  backend,
+		Audit:    auditSink,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "AgentPolicy")
+		os.Exit(1)
+	}
+
+	if err := (&controller.AgentRunReconciler{
+		Client:    mgr.GetClient(),
+		PodReader: mgr.GetAPIReader(),
+		Retention: runRetention,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "AgentRun")
 		os.Exit(1)
 	}
 

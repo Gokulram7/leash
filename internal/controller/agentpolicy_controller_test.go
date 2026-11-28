@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	leashv1alpha1 "github.com/simplyzee/leash/api/v1alpha1"
+	"github.com/simplyzee/leash/internal/audit"
 )
 
 func newTestReconciler(t *testing.T, backend Backend, objs ...client.Object) (*AgentPolicyReconciler, client.Client) {
@@ -105,6 +106,8 @@ func TestReconcileCiliumFreezeAndRelease(t *testing.T) {
 	policy := newPolicy(nil)
 	backend := &CiliumBackend{ClusterDomain: "cluster.local"}
 	r, c := newTestReconciler(t, backend, policy)
+	sink := &auditSink{}
+	r.Audit = sink
 
 	reconcileOnce(t, r, policy)
 	cnp := getGenerated(t, c, backend, policy).(*unstructured.Unstructured)
@@ -139,7 +142,17 @@ func TestReconcileCiliumFreezeAndRelease(t *testing.T) {
 	if got.Status.Phase != leashv1alpha1.PhaseEnforced || got.Status.FrozenAt != nil {
 		t.Fatalf("want Enforced without frozenAt, got %#v", got.Status)
 	}
+
+	reconcileOnce(t, r, policy) // no change: no audit line
+	if len(sink.events) != 2 || sink.events[0].Action != audit.ActionFreeze || sink.events[1].Action != audit.ActionUnfreeze ||
+		sink.events[0].Policy != "claude" || sink.events[0].Source != "operator" {
+		t.Fatalf("audit events = %+v", sink.events)
+	}
 }
+
+type auditSink struct{ events []audit.Event }
+
+func (s *auditSink) Record(e audit.Event) { s.events = append(s.events, e) }
 
 func TestReconcileKubernetesFallback(t *testing.T) {
 	policy := newPolicy(nil)

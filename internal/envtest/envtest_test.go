@@ -32,6 +32,7 @@ import (
 
 	leashv1alpha1 "github.com/simplyzee/leash/api/v1alpha1"
 	"github.com/simplyzee/leash/internal/controller"
+	"github.com/simplyzee/leash/internal/gateway"
 )
 
 const ns = "leash-envtest"
@@ -258,5 +259,56 @@ func TestKubernetesBackendAgainstAPIServer(t *testing.T) {
 	}
 	if got.Status.Phase != leashv1alpha1.PhaseFrozen {
 		t.Fatalf("phase = %s", got.Status.Phase)
+	}
+}
+
+func TestAgentRunAgainstAPIServer(t *testing.T) {
+	ctx := context.Background()
+	store := &gateway.KubeRunStore{Client: k8s}
+	now := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+	run := &leashv1alpha1.AgentRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "agent-0", Namespace: ns},
+		Spec:       leashv1alpha1.AgentRunSpec{Policy: "claude", Pod: "agent-0", PodUID: "uid-1"},
+		Status: leashv1alpha1.AgentRunStatus{
+			StartedAt: &now, LastActivity: &now, ModelCalls: 2, ToolCalls: 1, Denied: 1,
+			Tokens:     leashv1alpha1.TokenCounts{Input: 10, Output: 5, Total: 15},
+			Models:     []leashv1alpha1.ModelUsage{{Name: "claude-sonnet-4-5", Calls: 2, InputTokens: 10, OutputTokens: 5}},
+			Tools:      []leashv1alpha1.ToolUsage{{Server: "github", Name: "get_issue", Calls: 1}},
+			LastDenial: &leashv1alpha1.Denial{Time: now, Kind: "mcp", Target: "github/delete_repo", Reason: "denied"},
+		},
+	}
+	if err := store.Save(ctx, run); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	// A second save patches status again (the run already exists).
+	run.Status.ModelCalls = 3
+	run.Status.LastDenial = nil
+	if err := store.Save(ctx, run); err != nil {
+		t.Fatalf("second save: %v", err)
+	}
+	got := &leashv1alpha1.AgentRun{}
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: "agent-0"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != leashv1alpha1.RunRunning || got.Status.ModelCalls != 3 || got.Status.Tokens.Total != 15 ||
+		len(got.Status.Models) != 1 || len(got.Status.Tools) != 1 || got.Status.LastDenial != nil {
+		t.Fatalf("status = %+v", got.Status)
+	}
+
+	got.Spec.Policy = "other"
+	if err := k8s.Update(ctx, got); err == nil || !strings.Contains(err.Error(), "spec is immutable") {
+		t.Fatalf("want spec immutable, got %v", err)
+	}
+
+	// No pod named agent-0 exists: the operator completes the run.
+	r := &controller.AgentRunReconciler{Client: k8s, Retention: time.Hour}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "agent-0"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: "agent-0"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != leashv1alpha1.RunCompleted || got.Status.EndedAt == nil || got.Status.ModelCalls != 3 {
+		t.Fatalf("after reconcile: %+v", got.Status)
 	}
 }

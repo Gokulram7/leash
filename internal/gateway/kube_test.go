@@ -33,7 +33,7 @@ func newKubeClient(t *testing.T, objs ...client.Object) client.Client {
 	return fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(objs...).
-		WithStatusSubresource(&leashv1alpha1.AgentPolicy{}).
+		WithStatusSubresource(&leashv1alpha1.AgentPolicy{}, &leashv1alpha1.AgentRun{}).
 		WithIndex(&corev1.Pod{}, PodIPIndex, IndexPodIPs).
 		Build()
 }
@@ -189,4 +189,65 @@ func TestKubeApprover(t *testing.T) {
 			t.Fatalf("Approve = %v, %q, %v", ok, reason, err)
 		}
 	})
+}
+
+func TestKubeRunStore(t *testing.T) {
+	ctx := context.Background()
+	stale := &leashv1alpha1.AgentRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "claude-0", Namespace: "agents"},
+		Spec:       leashv1alpha1.AgentRunSpec{Policy: "claude", Pod: "claude-0", PodUID: "old"},
+		Status:     leashv1alpha1.AgentRunStatus{Phase: leashv1alpha1.RunCompleted, ModelCalls: 9},
+	}
+	c := newKubeClient(t, stale)
+	store := &KubeRunStore{Client: c}
+	key := types.NamespacedName{Namespace: "agents", Name: "claude-0"}
+
+	// A run left by an earlier pod with the same name is replaced, not continued.
+	prev, err := store.Load(ctx, key, "new")
+	if err != nil || prev != nil {
+		t.Fatalf("Load = %+v, %v", prev, err)
+	}
+	if err := c.Get(ctx, key, &leashv1alpha1.AgentRun{}); err == nil {
+		t.Fatal("stale run should be deleted")
+	}
+
+	now := metav1.NewTime(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
+	run := &leashv1alpha1.AgentRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "claude-0", Namespace: "agents"},
+		Spec:       leashv1alpha1.AgentRunSpec{Policy: "claude", Pod: "claude-0", PodUID: "new"},
+		Status: leashv1alpha1.AgentRunStatus{StartedAt: &now, LastActivity: &now, ModelCalls: 2,
+			Tokens: leashv1alpha1.TokenCounts{Input: 10, Output: 5, Total: 15}},
+	}
+	if err := store.Save(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	got := &leashv1alpha1.AgentRun{}
+	if err := c.Get(ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != leashv1alpha1.RunRunning || got.Status.ModelCalls != 2 || got.Status.Tokens.Total != 15 ||
+		got.Labels["leash.simplyzee.dev/policy"] != "claude" || got.Spec.PodUID != "new" {
+		t.Fatalf("saved run = %+v", got)
+	}
+
+	// Once the operator has completed it, the gateway must not set it back to Running.
+	got.Status.Phase = leashv1alpha1.RunCompleted
+	if err := c.Status().Update(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	run.Status.ModelCalls = 3
+	if err := store.Save(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase != leashv1alpha1.RunCompleted || got.Status.ModelCalls != 3 {
+		t.Fatalf("after second save: phase %s, modelCalls %d", got.Status.Phase, got.Status.ModelCalls)
+	}
+
+	prev, err = store.Load(ctx, key, "new")
+	if err != nil || prev == nil || prev.ModelCalls != 3 {
+		t.Fatalf("Load = %+v, %v", prev, err)
+	}
 }

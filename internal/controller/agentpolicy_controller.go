@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	leashv1alpha1 "github.com/simplyzee/leash/api/v1alpha1"
+	"github.com/simplyzee/leash/internal/audit"
 )
 
 // Condition reasons and event reasons.
@@ -42,6 +43,14 @@ type AgentPolicyReconciler struct {
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
 	Backend  Backend
+	// Audit receives kill-switch changes; nothing is recorded if nil.
+	Audit audit.Sink
+}
+
+func (r *AgentPolicyReconciler) audit(p *leashv1alpha1.AgentPolicy, action, reason string) {
+	if r.Audit != nil {
+		r.Audit.Record(audit.Event{Source: "operator", Action: action, Namespace: p.Namespace, Policy: p.Name, Reason: reason})
+	}
 }
 
 // +kubebuilder:rbac:groups=leash.simplyzee.dev,resources=agentpolicies,verbs=get;list;watch;update;patch
@@ -115,12 +124,14 @@ func (r *AgentPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			now := metav1.Now()
 			policy.Status.FrozenAt = &now
 			r.Recorder.Event(policy, corev1.EventTypeWarning, ReasonFrozen, "Kill switch engaged: all egress from the selected agents is denied")
+			r.audit(policy, audit.ActionFreeze, "kill switch engaged: all egress denied")
 		}
 		setReady(policy, leashv1alpha1.PhaseFrozen, metav1.ConditionTrue, ReasonFrozen, "Kill switch engaged: all egress denied")
 	} else {
 		if wasFrozen {
 			policy.Status.FrozenAt = nil
 			r.Recorder.Event(policy, corev1.EventTypeNormal, ReasonUnfrozen, "Kill switch released: egress restored to the allowlist")
+			r.audit(policy, audit.ActionUnfreeze, "kill switch released: egress restored to the allowlist")
 		}
 		setReady(policy, leashv1alpha1.PhaseEnforced, metav1.ConditionTrue, ReasonEnforced,
 			fmt.Sprintf("Egress allowlist enforced by %s network policy %s", r.Backend.Name(), obj.GetName()))
