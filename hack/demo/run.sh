@@ -188,5 +188,22 @@ eventually 60 "unfrozen: model calls work again" allowed_model_ok
 token_works() { kubectl -n vault exec vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN_AGENT" vault kv get secret/agents/claude/github-token >/dev/null 2>&1; }
 eventually 30 "the same Vault token works again" token_works
 
+pause
+
+title "10. The audit trail"
+say "Every decision is on record: one AgentRun per agent pod, and a JSON audit line per call."
+POD=$(kubectl -n agents get pod -l app=claude-agent -o jsonpath='{.items[0].metadata.name}')
+run_field() { kubectl -n agents get agentrun "$POD" -o jsonpath="{.status.$1}" 2>/dev/null; }
+run_recorded() { [[ $(run_field modelCalls) -ge 1 && $(run_field denied) -ge 3 && $(run_field approvals.approved) -ge 1 && $(run_field toolCalls) -ge 2 ]]; }
+eventually 45 "AgentRun $POD counts model calls, tool calls, refusals and approvals" run_recorded
+show "kubectl -n agents get agentruns"
+kubectl -n agents get agentruns
+gateway_audit() { kubectl -n leash-system logs deploy/leash-gateway --tail=-1 | grep '"type":"leash.audit"' | grep -q '"tool":"delete_repo"'; }
+eventually 15 "gateway audit log records the refused delete_repo call" gateway_audit
+operator_audit() { kubectl -n leash-system logs deploy/leash-controller-manager --tail=-1 | grep '"type":"leash.audit"' | grep -q '"action":"policy.freeze"'; }
+eventually 15 "operator audit log records the freeze" operator_audit
+show "kubectl -n leash-system logs deploy/leash-gateway | grep leash.audit | tail -3"
+kubectl -n leash-system logs deploy/leash-gateway --tail=-1 | grep '"type":"leash.audit"' | tail -3
+
 printf '\n\033[1m%d passed, %d failed\033[0m\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]

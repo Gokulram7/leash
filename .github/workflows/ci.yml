@@ -77,6 +77,18 @@ jobs:
           if grep -q '"/gateway"' /tmp/no-gateway.yaml; then echo "::error::gateway rendered while disabled"; exit 1; fi
           grep -q -- '--vault-addr=https://vault:8200' /tmp/vault.yaml
           grep -q 'name: creds' /tmp/vault.yaml
+          helm template leash charts/leash -n leash-system --set audit.grafanaDashboard.enabled=true \
+            --set audit.grafanaDashboard.namespace=monitoring > /tmp/dashboard.yaml
+          python3 - <<'PY'
+          import json, yaml
+          docs = [d for d in yaml.safe_load_all(open("/tmp/dashboard.yaml")) if d and d.get("kind") == "ConfigMap" and "leash.json" in d.get("data", {})]
+          assert len(docs) == 1, "dashboard ConfigMap not rendered"
+          cm = docs[0]
+          assert cm["metadata"]["namespace"] == "monitoring" and cm["metadata"]["labels"]["grafana_dashboard"] == "1"
+          assert json.loads(cm["data"]["leash.json"])["uid"] == "leash-overview"
+          PY
+          grep -q -- '--agentrun-retention=168h' /tmp/default.yaml
+          python3 hack/dashboard/build.py >/dev/null && git diff --exit-code charts/leash/files/grafana-dashboard.json
           if helm template leash charts/leash --set vault.enabled=true 2>/dev/null; then
             echo "::error::vault.enabled without vault.address should fail"; exit 1
           fi

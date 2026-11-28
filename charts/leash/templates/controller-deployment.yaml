@@ -44,6 +44,8 @@ spec:
             - --network-backend={{ .Values.controller.networkBackend }}
             - --cluster-domain={{ .Values.controller.clusterDomain }}
             - --zap-log-level={{ .Values.controller.logLevel }}
+            - --audit-log={{ .Values.audit.log }}
+            - --agentrun-retention={{ .Values.audit.runRetention }}
             {{- if .Values.gateway.enabled }}
             - --gateway-namespace={{ .Release.Namespace }}
             - --gateway-label=app.kubernetes.io/name={{ include "leash.gateway.name" . }}

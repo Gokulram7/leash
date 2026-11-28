@@ -20,6 +20,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -27,8 +28,19 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	leashv1alpha1 "github.com/simplyzee/leash/api/v1alpha1"
+	"github.com/simplyzee/leash/internal/audit"
 	"github.com/simplyzee/leash/internal/gateway"
 )
+
+// uncachedClient reads from the API server and writes through the manager's client.
+type uncachedClient struct {
+	client.Client
+	reader client.Reader
+}
+
+func (c uncachedClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return c.reader.Get(ctx, key, obj, opts...)
+}
 
 var (
 	scheme   = runtime.NewScheme()
@@ -48,12 +60,14 @@ func main() {
 		configPath    string
 		flushInterval time.Duration
 		approvalPoll  time.Duration
+		auditLog      bool
 	)
 	flag.StringVar(&listenAddr, "listen-address", ":8080", "Address agents connect to.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":9090", "Prometheus metrics address. Use 0 to disable.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Health probe address.")
 	flag.StringVar(&configPath, "config", "/etc/leash/gateway.yaml", "Provider and MCP server registry.")
 	flag.DurationVar(&flushInterval, "usage-flush-interval", 15*time.Second, "How often token usage is written to AgentPolicy status.")
+	flag.BoolVar(&auditLog, "audit-log", true, "Write every decision as a JSON audit line to stdout.")
 	flag.DurationVar(&approvalPoll, "approval-poll-interval", 2*time.Second, "How often a waiting tool call checks its ToolApproval.")
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
@@ -97,12 +111,21 @@ func main() {
 		setupLog.Info("Slack approval notifications enabled")
 	}
 
+	// AgentRuns are written, never watched: use the uncached reader so the
+	// gateway does not cache every AgentRun in the cluster.
+	runs := gateway.NewRunRecorder(&gateway.KubeRunStore{Client: uncachedClient{Client: mgr.GetClient(), reader: mgr.GetAPIReader()}})
+	sinks := audit.Multi{runs}
+	if auditLog {
+		sinks = append(sinks, audit.NewWriter(os.Stdout, "gateway"))
+	}
+
 	srv := &gateway.Server{
 		Config:   cfg,
 		Resolver: &gateway.KubeResolver{Client: mgr.GetClient()},
 		Budget:   budget,
 		Approver: approver,
 		Metrics:  gateway.NewMetrics(metrics.Registry),
+		Audit:    sinks,
 		Log:      log,
 	}
 
@@ -111,6 +134,13 @@ func main() {
 		return nil
 	})); err != nil {
 		setupLog.Error(err, "adding usage flusher")
+		os.Exit(1)
+	}
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		runs.Run(ctx, flushInterval, func(err error) { log.Error(err, "saving AgentRuns") })
+		return nil
+	})); err != nil {
+		setupLog.Error(err, "adding AgentRun flusher")
 		os.Exit(1)
 	}
 

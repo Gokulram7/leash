@@ -18,3 +18,10 @@ rules:
 - apiGroups: ["leash.simplyzee.dev"]
   resources: ["toolapprovals"]
   verbs: ["create", "get", "list", "watch"]
+# Record what each agent did.
+- apiGroups: ["leash.simplyzee.dev"]
+  resources: ["agentruns"]
+  verbs: ["create", "get", "delete"]
+- apiGroups: ["leash.simplyzee.dev"]
+  resources: ["agentruns/status"]
+  verbs: ["patch"]

@@ -118,6 +118,21 @@ kubectl -n agents patch tap merge-pull-request-x7k2p --type merge -p '{"spec":{"
 Details, including why the gateway is central rather than a sidecar, are in
 [docs/gateway.md](docs/gateway.md).
 
+## Audit trail
+
+Every agent pod gets an `AgentRun` that sums up what it did through the gateway:
+
+```console
+$ kubectl -n agents get agentruns
+NAME                            POLICY         POD                             PHASE       TOKENS   MODEL CALLS   TOOL CALLS   DENIED
+claude-agent-7d9f8b6c4d-x2lqp   claude-agent   claude-agent-7d9f8b6c4d-x2lqp   Running     48210    37            12           2
+```
+
+Every decision (model call, token usage, tool call, refusal, approval, freeze) is
+also written as one JSON line with `"type":"leash.audit"`, ready for Loki or any
+log pipeline. The chart can ship a Grafana dashboard
+(`--set audit.grafanaDashboard.enabled=true`). See [docs/audit.md](docs/audit.md).
+
 ## Vault credentials
 
 ```yaml
@@ -213,6 +228,7 @@ latest `main`, then publishes the images, the GitHub release with
 | `AgentPolicy`   | v1alpha1  | Egress allowlist and kill switch |
 | `AgentIdentity` | v1alpha1  | ServiceAccount, scoped short-lived Vault tokens, and Vault kill switch |
 | `ToolApproval`  | v1alpha1  | A held MCP tool call waiting for a human decision (created by the gateway) |
+| `AgentRun`      | v1alpha1  | What one agent pod did: tokens, models, tool calls, refusals, approvals (written by the gateway) |
 
 ## Roadmap
 
@@ -222,6 +238,6 @@ latest `main`, then publishes the images, the GitHub release with
 - [x] **M3:** Leash gateway: model allowlist, daily token budgets, provider key injection, MCP tool gating, human approval via `ToolApproval` and Slack
 - [ ] Interactive Slack approve/deny buttons; budgets shared across gateway replicas
 - [x] One-command kind demo that doubles as the e2e test; multi-arch release pipeline
-- [ ] **M4:** `AgentRun` audit trail to Loki and a Grafana dashboard
+- [x] **M4:** `AgentRun` per agent pod, JSON audit trail for Loki, Grafana dashboard
 - [ ] Freeze also scales agents to zero and revokes leases; `kubectl leash freeze` plugin
 - [ ] Admission check that warns when other policies widen an agent's egress

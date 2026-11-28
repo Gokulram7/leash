@@ -115,6 +115,7 @@ type harness struct {
 	store    *memStore
 	approver *fakeApprover
 	policy   *leashv1alpha1.AgentPolicy
+	audit    *memSink
 }
 
 func newHarness(t *testing.T, policy *leashv1alpha1.AgentPolicy, providerURL, mcpURL string) *harness {
@@ -147,13 +148,15 @@ mcpServers:
 		store:    store,
 		approver: &fakeApprover{},
 		policy:   policy,
+		audit:    &memSink{},
 	}
 	h.srv = &Server{
 		Config:   cfg,
-		Resolver: &staticResolver{caller: &Caller{Pod: types.NamespacedName{Namespace: "agents", Name: "claude-0"}, Policy: policy}},
+		Resolver: &staticResolver{caller: &Caller{Pod: types.NamespacedName{Namespace: "agents", Name: "claude-0"}, PodUID: "uid-1", Policy: policy}},
 		Budget:   h.budget,
 		Approver: h.approver,
 		Metrics:  NewMetrics(nil),
+		Audit:    h.audit,
 		Log:      logr.Discard(),
 	}
 	h.gw = httptest.NewServer(h.srv)

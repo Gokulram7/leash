@@ -92,6 +92,23 @@ gateway:
   serviceAccount:
     annotations: {}
 
+# -- Audit trail: JSON audit lines, AgentRun records and a Grafana dashboard (docs/audit.md).
+audit:
+  # -- Write every gateway decision and kill-switch change as a JSON line to stdout.
+  log: true
+  # -- How long a Completed AgentRun is kept.
+  runRetention: 168h
+  grafanaDashboard:
+    # -- Ship the Leash dashboard as a ConfigMap for the Grafana sidecar to pick up.
+    enabled: false
+    # -- Namespace for the ConfigMap; defaults to the release namespace.
+    namespace: ""
+    # -- Labels the Grafana sidecar looks for.
+    labels:
+      grafana_dashboard: "1"
+    # -- For example grafana_folder: Leash
+    annotations: {}
+
 podSecurityContext:
   runAsNonRoot: true
   seccompProfile:
