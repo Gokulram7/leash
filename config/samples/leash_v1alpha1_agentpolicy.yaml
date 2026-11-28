@@ -1,0 +1,27 @@
+apiVersion: leash.simplyzee.dev/v1alpha1
+kind: AgentPolicy
+metadata:
+  name: claude-agent
+  namespace: agents
+spec:
+  agentSelector:
+    matchLabels:
+      app: claude-agent
+  egress:
+    # Cilium backend only. Blocked (and reported as Degraded) on the kubernetes backend.
+    fqdns:
+    - matchName: api.anthropic.com
+    - matchPattern: "*.githubusercontent.com"
+    # In-cluster MCP servers. Works on every backend.
+    endpoints:
+    - namespace: mcp
+      selector:
+        matchLabels:
+          app: github-mcp
+      ports: [8080]
+    # IP ranges. Works on every backend; use these instead of fqdns without Cilium.
+    cidrs:
+    - cidr: 10.20.0.0/16
+      ports: [5432]
+  # Kill switch: set to true to deny all egress.
+  frozen: false

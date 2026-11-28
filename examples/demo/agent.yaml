@@ -1,0 +1,48 @@
+# A stand-in "agent": a curl pod you can exec into to test the leash.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agents
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: claude-agent
+  namespace: agents
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: claude-agent
+  template:
+    metadata:
+      labels:
+        app: claude-agent
+    spec:
+      # Avoid search-path expansion of external names (api.anthropic.com.agents.svc...),
+      # which Cilium's DNS proxy would refuse.
+      dnsConfig:
+        options:
+        - name: ndots
+          value: "1"
+      containers:
+      - name: agent
+        image: curlimages/curl:8.10.1
+        command: ["sleep", "infinity"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          runAsUser: 100
+---
+apiVersion: leash.simplyzee.dev/v1alpha1
+kind: AgentPolicy
+metadata:
+  name: claude-agent
+  namespace: agents
+spec:
+  agentSelector:
+    matchLabels:
+      app: claude-agent
+  egress:
+    fqdns:
+    - matchName: api.anthropic.com

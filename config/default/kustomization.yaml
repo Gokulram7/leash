@@ -1,0 +1,12 @@
+namespace: leash-system
+namePrefix: leash-
+
+labels:
+- includeSelectors: false
+  pairs:
+    app.kubernetes.io/part-of: leash
+
+resources:
+- ../crd
+- ../rbac
+- ../manager

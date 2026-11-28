@@ -1,0 +1,179 @@
+/*
+Copyright 2026 The Leash Authors.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	leashv1alpha1 "github.com/simplyzee/leash/api/v1alpha1"
+)
+
+// Condition reasons and event reasons.
+const (
+	ReasonEnforced         = "Enforced"
+	ReasonFrozen           = "Frozen"
+	ReasonUnfrozen         = "Unfrozen"
+	ReasonInvalidPolicy    = "InvalidPolicy"
+	ReasonBackendError     = "BackendError"
+	ReasonUnsupportedRules = "UnsupportedRules"
+	ReasonAllRulesEnforced = "AllRulesEnforced"
+)
+
+// AgentPolicyReconciler turns AgentPolicies into network policies on the active backend.
+type AgentPolicyReconciler struct {
+	client.Client
+	Scheme   *runtime.Scheme
+	Recorder record.EventRecorder
+	Backend  Backend
+}
+
+// +kubebuilder:rbac:groups=leash.simplyzee.dev,resources=agentpolicies,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=leash.simplyzee.dev,resources=agentpolicies/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=leash.simplyzee.dev,resources=agentpolicies/finalizers,verbs=update
+// +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+
+// Reconcile writes the network policy for one AgentPolicy and reports status.
+func (r *AgentPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	log := logf.FromContext(ctx)
+
+	policy := &leashv1alpha1.AgentPolicy{}
+	if err := r.Get(ctx, req.NamespacedName, policy); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !policy.DeletionTimestamp.IsZero() {
+		// The generated policy has an owner reference and is garbage-collected with it.
+		return ctrl.Result{}, nil
+	}
+
+	original := policy.Status.DeepCopy()
+	policy.Status.Backend = r.Backend.Name()
+
+	if err := ValidatePolicy(policy); err != nil {
+		// Bad input will not fix itself: report it and wait for the spec to change.
+		// Any previously generated policy is left in place.
+		setReady(policy, leashv1alpha1.PhaseError, metav1.ConditionFalse, ReasonInvalidPolicy, err.Error())
+		r.Recorder.Event(policy, corev1.EventTypeWarning, ReasonInvalidPolicy, err.Error())
+		return ctrl.Result{}, r.updateStatus(ctx, policy, original)
+	}
+
+	obj := r.Backend.NewObject()
+	obj.SetName(PolicyObjectName(policy))
+	obj.SetNamespace(policy.Namespace)
+
+	var warnings []string
+	op, err := controllerutil.CreateOrUpdate(ctx, r.Client, obj, func() error {
+		labels := obj.GetLabels()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[ManagedByLabel] = ManagedByValue
+		labels[PolicyLabel] = policy.Name
+		obj.SetLabels(labels)
+
+		w, err := r.Backend.Apply(policy, obj)
+		if err != nil {
+			return err
+		}
+		warnings = w
+		return controllerutil.SetControllerReference(policy, obj, r.Scheme)
+	})
+	if err != nil {
+		msg := fmt.Sprintf("writing %s network policy %s: %v", r.Backend.Name(), obj.GetName(), err)
+		setReady(policy, leashv1alpha1.PhaseError, metav1.ConditionFalse, ReasonBackendError, msg)
+		if serr := r.updateStatus(ctx, policy, original); serr != nil {
+			log.Error(serr, "updating status")
+		}
+		return ctrl.Result{}, err
+	}
+	if op != controllerutil.OperationResultNone {
+		log.Info("network policy reconciled", "backend", r.Backend.Name(), "name", obj.GetName(), "operation", op)
+	}
+	policy.Status.NetworkPolicy = obj.GetName()
+
+	wasFrozen := original.Phase == leashv1alpha1.PhaseFrozen
+	if policy.Spec.Frozen {
+		if !wasFrozen {
+			now := metav1.Now()
+			policy.Status.FrozenAt = &now
+			r.Recorder.Event(policy, corev1.EventTypeWarning, ReasonFrozen, "Kill switch engaged: all egress from the selected agents is denied")
+		}
+		setReady(policy, leashv1alpha1.PhaseFrozen, metav1.ConditionTrue, ReasonFrozen, "Kill switch engaged: all egress denied")
+	} else {
+		if wasFrozen {
+			policy.Status.FrozenAt = nil
+			r.Recorder.Event(policy, corev1.EventTypeNormal, ReasonUnfrozen, "Kill switch released: egress restored to the allowlist")
+		}
+		setReady(policy, leashv1alpha1.PhaseEnforced, metav1.ConditionTrue, ReasonEnforced,
+			fmt.Sprintf("Egress allowlist enforced by %s network policy %s", r.Backend.Name(), obj.GetName()))
+	}
+	r.setDegraded(policy, original, warnings)
+
+	return ctrl.Result{}, r.updateStatus(ctx, policy, original)
+}
+
+func setReady(p *leashv1alpha1.AgentPolicy, phase string, status metav1.ConditionStatus, reason, message string) {
+	p.Status.Phase = phase
+	p.Status.ObservedGeneration = p.Generation
+	meta.SetStatusCondition(&p.Status.Conditions, metav1.Condition{
+		Type:               leashv1alpha1.ConditionReady,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: p.Generation,
+	})
+}
+
+func (r *AgentPolicyReconciler) setDegraded(p *leashv1alpha1.AgentPolicy, original *leashv1alpha1.AgentPolicyStatus, warnings []string) {
+	cond := metav1.Condition{
+		Type:               leashv1alpha1.ConditionDegraded,
+		Status:             metav1.ConditionFalse,
+		Reason:             ReasonAllRulesEnforced,
+		Message:            fmt.Sprintf("All rules are enforced by the %s backend", r.Backend.Name()),
+		ObservedGeneration: p.Generation,
+	}
+	if len(warnings) > 0 {
+		cond.Status = metav1.ConditionTrue
+		cond.Reason = ReasonUnsupportedRules
+		cond.Message = strings.Join(warnings, "; ")
+		if prev := meta.FindStatusCondition(original.Conditions, leashv1alpha1.ConditionDegraded); prev == nil || prev.Message != cond.Message {
+			r.Recorder.Event(p, corev1.EventTypeWarning, ReasonUnsupportedRules, cond.Message)
+		}
+	}
+	meta.SetStatusCondition(&p.Status.Conditions, cond)
+}
+
+func (r *AgentPolicyReconciler) updateStatus(ctx context.Context, p *leashv1alpha1.AgentPolicy, original *leashv1alpha1.AgentPolicyStatus) error {
+	if equality.Semantic.DeepEqual(*original, p.Status) {
+		return nil
+	}
+	return r.Status().Update(ctx, p)
+}
+
+// SetupWithManager registers the controller. It owns the backend's policy kind so
+// that edits to, or deletion of, a generated policy are reverted.
+func (r *AgentPolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&leashv1alpha1.AgentPolicy{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Owns(r.Backend.NewObject(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Named("agentpolicy").
+		Complete(r)
+}

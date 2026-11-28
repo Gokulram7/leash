@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Until `make bootstrap` output (go.sum, CRDs, RBAC) is committed, resolve it here.
+      # Once committed, swap this for a `git diff --exit-code` check after `make generate manifests`.
+      - name: Resolve modules
+        run: go mod tidy
+
+      - name: Generate code and manifests
+        run: make generate manifests
+
+      - name: Test
+        run: make test
+
+      - name: Build
+        run: make build

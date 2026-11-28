@@ -1,0 +1,16 @@
+# Preview: stored but not yet acted on. The AgentIdentity controller lands in milestone 2.
+apiVersion: leash.simplyzee.dev/v1alpha1
+kind: AgentIdentity
+metadata:
+  name: claude-agent
+  namespace: agents
+spec:
+  agentSelector:
+    matchLabels:
+      app: claude-agent
+  serviceAccountName: claude-agent
+  vault:
+    role: claude-agent
+    ttl: 15m
+    secretPaths:
+    - secret/data/agents/claude/github-token
