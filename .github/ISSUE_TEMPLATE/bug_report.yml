@@ -1,0 +1,87 @@
+name: Bug report
+description: Something in Leash is broken or behaves differently from the docs.
+title: "bug: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please **don't post secrets**: redact tokens, Vault addresses and webhook URLs from logs and manifests.
+
+        Found a security issue? Please don't open a public issue. Use [a private security advisory](https://github.com/simplyzee/leash/security/advisories/new) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you see, and what did you expect to see instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: The smallest set of steps or manifests that shows the problem.
+      placeholder: |
+        1. Apply this AgentPolicy …
+        2. From the agent pod, run …
+        3. See …
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      multiple: true
+      options:
+        - AgentPolicy / egress (network policy)
+        - Kill switch (freeze)
+        - AgentIdentity / Vault
+        - Gateway (models, token budgets)
+        - Gateway (MCP tools, approvals, Slack)
+        - Helm chart
+        - install.yaml / kustomize
+        - Docs
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: leash-version
+    attributes:
+      label: Leash version
+      description: Image tag or chart version, e.g. v0.1.0 or main.
+    validations:
+      required: true
+  - type: dropdown
+    id: network-backend
+    attributes:
+      label: Network backend
+      description: Shown in `kubectl get agentpolicy -o wide` and in status.backend.
+      options:
+        - Cilium
+        - Kubernetes NetworkPolicy (fallback)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Kubernetes version and distribution, CNI and its version, Vault version if relevant.
+      placeholder: |
+        Kubernetes: 1.33 (EKS)
+        CNI: Cilium 1.17
+        Vault: 1.19
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and status
+      description: |
+        Operator or gateway logs, and the `status` of the resources involved
+        (`kubectl get agentpolicy <name> -o yaml`). This is rendered as code, so no backticks are needed.
+      render: shell
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
