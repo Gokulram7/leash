@@ -1,0 +1,47 @@
+name: bootstrap
+
+# Run manually to regenerate go.sum, deepcopy code, CRDs and RBAC
+# (`make bootstrap`) and commit them back to the branch it runs on.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: make bootstrap
+        run: make bootstrap
+
+      - name: Add Apache-2.0 LICENSE if missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f LICENSE ]; then
+            gh api /licenses/apache-2.0 --jq .body \
+              | sed 's/\[yyyy\]/2026/; s/\[name of copyright owner\]/The Leash Authors/' > LICENSE
+          fi
+
+      - name: Verify
+        run: make test build
+
+      - name: Commit generated files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- go.mod go.sum api config LICENSE
+          if git diff --cached --quiet; then
+            echo "Nothing to commit"
+            exit 0
+          fi
+          git commit -m "chore: make bootstrap (go.sum, generated code, CRDs, RBAC, LICENSE)"
+          git push
