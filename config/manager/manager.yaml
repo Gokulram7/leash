@@ -38,6 +38,9 @@ spec:
         - --health-probe-bind-address=:8081
         # auto | cilium | kubernetes
         - --network-backend=auto
+        # Enable AgentIdentity Vault integration (see docs/vault.md):
+        # - --vault-addr=https://vault.vault.svc:8200
+        # - --vault-role=leash
         ports:
         - name: metrics
           containerPort: 8080

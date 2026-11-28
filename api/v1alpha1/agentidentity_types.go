@@ -8,51 +8,108 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// AgentIdentitySpec binds agent pods to a ServiceAccount and short-lived Vault credentials.
-//
-// API preview: the AgentIdentity controller lands in milestone 2. Until then this
-// resource is accepted and stored, but nothing acts on it.
-type AgentIdentitySpec struct {
-	// AgentSelector selects the agent pods, in this namespace, this identity applies to.
-	// +required
-	AgentSelector metav1.LabelSelector `json:"agentSelector"`
+// PhaseActive is reported by an AgentIdentity whose credentials are usable.
+const PhaseActive = "Active"
 
-	// ServiceAccountName the agents must run as.
+// AgentIdentitySpec gives agents a ServiceAccount and short-lived Vault credentials.
+type AgentIdentitySpec struct {
+	// ServiceAccountName the agents run as. Leash creates it if it doesn't exist,
+	// and leaves an existing one untouched.
 	// +required
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
 	ServiceAccountName string `json:"serviceAccountName"`
 
-	// Vault issues short-lived credentials per agent run.
+	// PolicyRef names an AgentPolicy in this namespace. When that policy's kill
+	// switch is engaged, this identity's Vault entity is disabled too, so every
+	// token the agents hold stops working immediately.
+	// +optional
+	PolicyRef *PolicyReference `json:"policyRef,omitempty"`
+
+	// Vault issues the agents short-lived tokens through the Kubernetes auth method.
+	// Leash manages a Vault ACL policy, an auth role and an identity entity for it.
 	// +optional
 	Vault *VaultSpec `json:"vault,omitempty"`
 }
 
-// VaultSpec configures Vault Kubernetes auth for an agent.
-type VaultSpec struct {
-	// AuthMount is the Kubernetes auth mount path. Defaults to kubernetes.
-	// +optional
-	// +kubebuilder:default=kubernetes
-	AuthMount string `json:"authMount,omitempty"`
-
-	// Role is the Vault role to log in with.
+// PolicyReference refers to an AgentPolicy in the same namespace.
+type PolicyReference struct {
+	// Name of the AgentPolicy.
 	// +required
 	// +kubebuilder:validation:MinLength=1
-	Role string `json:"role"`
+	Name string `json:"name"`
+}
 
-	// TTL caps the lifetime of issued credentials, for example 15m.
+// VaultSpec configures the agents' Vault access.
+type VaultSpec struct {
+	// AuthMount is the path of the Kubernetes auth method the agents log in with.
 	// +optional
+	// +kubebuilder:default=kubernetes
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_\-.]+(/[A-Za-z0-9_\-.]+)*$`
+	AuthMount string `json:"authMount,omitempty"`
+
+	// TTL of tokens issued to the agents, between 1m and 24h. Defaults to 15m.
+	// Tokens cannot be renewed past it, so agents must log in again.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('24h')",message="ttl must be between 1m and 24h"
 	TTL *metav1.Duration `json:"ttl,omitempty"`
 
-	// SecretPaths the agent may read.
-	// +optional
+	// SecretPaths the agents may read, for example
+	// secret/data/agents/claude/github-token or database/creds/readonly.
+	// Later path segments may use Vault globs (* and +). The first segment must be
+	// a literal mount name, and sys/, auth/ and identity/ are not allowed.
+	// +required
 	// +listType=atomic
-	SecretPaths []string `json:"secretPaths,omitempty"`
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_\-.]+/[A-Za-z0-9_\-./+*]*$`
+	// +kubebuilder:validation:XValidation:rule="self.all(p, !p.startsWith('sys/') && !p.startsWith('auth/') && !p.startsWith('identity/'))",message="sys/, auth/ and identity/ paths are not allowed"
+	SecretPaths []string `json:"secretPaths"`
+}
+
+// VaultStatus reports what Leash manages in Vault for this identity.
+type VaultStatus struct {
+	// AuthMount and Role the agents log in with:
+	// vault write auth/<authMount>/login role=<role> jwt=<service account token>
+	AuthMount string `json:"authMount,omitempty"`
+	Role      string `json:"role,omitempty"`
+
+	// Policy is the Vault ACL policy granting read on secretPaths.
+	Policy string `json:"policy,omitempty"`
+
+	// EntityID of the Vault identity entity the agents' tokens belong to.
+	EntityID string `json:"entityID,omitempty"`
+
+	// EntityAlias is <namespace>/<serviceAccountName> on the auth mount.
+	EntityAlias string `json:"entityAlias,omitempty"`
+
+	// EntityManaged is true when Leash created the entity, and so deletes it with
+	// the identity. An entity Vault created on an earlier login is re-enabled and
+	// left in place instead.
+	EntityManaged bool `json:"entityManaged,omitempty"`
 }
 
 // AgentIdentityStatus defines the observed state of AgentIdentity.
 type AgentIdentityStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Phase is Active, Frozen or Error.
+	// +optional
+	// +kubebuilder:validation:Enum=Active;Frozen;Error
+	Phase string `json:"phase,omitempty"`
+
+	// ServiceAccount the agents run as.
+	// +optional
+	ServiceAccount string `json:"serviceAccount,omitempty"`
+
+	// Vault reports the managed Vault objects.
+	// +optional
+	Vault *VaultStatus `json:"vault,omitempty"`
+
+	// FrozenAt is when the linked AgentPolicy's kill switch last disabled this identity.
+	// +optional
+	FrozenAt *metav1.Time `json:"frozenAt,omitempty"`
 
 	// +optional
 	// +listType=map
@@ -63,11 +120,14 @@ type AgentIdentityStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=aid,categories=leash
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="ServiceAccount",type=string,JSONPath=`.spec.serviceAccountName`
-// +kubebuilder:printcolumn:name="Vault Role",type=string,JSONPath=`.spec.vault.role`
+// +kubebuilder:printcolumn:name="Vault Role",type=string,JSONPath=`.status.vault.role`
+// +kubebuilder:printcolumn:name="Policy",type=string,JSONPath=`.spec.policyRef.name`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// AgentIdentity gives agents a scoped identity and short-lived credentials (preview).
+// AgentIdentity gives agents a scoped ServiceAccount and short-lived Vault credentials
+// that the AgentPolicy kill switch can cut off instantly.
 type AgentIdentity struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
