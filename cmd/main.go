@@ -7,6 +7,7 @@ package main
 import (
 	"flag"
 	"os"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -43,6 +44,9 @@ func main() {
 		vaultAuthMount       string
 		vaultRole            string
 		vaultTokenPath       string
+		gatewayNamespace     string
+		gatewayLabel         string
+		gatewayPort          int
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "Address the metrics endpoint binds to. Use 0 to disable.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
@@ -55,6 +59,10 @@ func main() {
 	flag.StringVar(&vaultAuthMount, "vault-auth-mount", "kubernetes", "Kubernetes auth mount Leash itself logs in with.")
 	flag.StringVar(&vaultRole, "vault-role", "leash", "Vault role Leash itself logs in as. Ignored when VAULT_TOKEN is set.")
 	flag.StringVar(&vaultTokenPath, "vault-token-path", vault.DefaultTokenPath, "ServiceAccount token Leash logs in to Vault with.")
+	flag.StringVar(&gatewayNamespace, "gateway-namespace", "leash-system",
+		"Namespace of the Leash gateway. Policies with spec.models or spec.mcp are allowed egress to it. Empty disables.")
+	flag.StringVar(&gatewayLabel, "gateway-label", "app.kubernetes.io/name=leash-gateway", "Label (key=value) selecting the gateway pods.")
+	flag.IntVar(&gatewayPort, "gateway-port", 8080, "Gateway port.")
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -73,7 +81,16 @@ func main() {
 		setupLog.Error(err, "unable to select network backend")
 		os.Exit(1)
 	}
-	backend, err := controller.NewBackend(backendName, clusterDomain)
+	var gateway *controller.GatewayTarget
+	if gatewayNamespace != "" {
+		k, v, ok := strings.Cut(gatewayLabel, "=")
+		if !ok || k == "" {
+			setupLog.Error(nil, "--gateway-label must be key=value", "value", gatewayLabel)
+			os.Exit(1)
+		}
+		gateway = &controller.GatewayTarget{Namespace: gatewayNamespace, Labels: map[string]string{k: v}, Port: int32(gatewayPort)}
+	}
+	backend, err := controller.NewBackend(backendName, clusterDomain, gateway)
 	if err != nil {
 		setupLog.Error(err, "unable to create network backend")
 		os.Exit(1)

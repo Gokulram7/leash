@@ -45,12 +45,17 @@ test: manifests generate fmt vet ## Run unit tests.
 ##@ Build
 
 .PHONY: build
-build: generate fmt vet ## Build the manager binary.
+build: generate fmt vet ## Build the manager and gateway binaries.
 	go build -o bin/manager ./cmd
+	go build -o bin/gateway ./cmd/gateway
 
 .PHONY: run
 run: manifests generate fmt vet ## Run the controller against the current kubeconfig.
 	go run ./cmd
+
+.PHONY: run-gateway
+run-gateway: ## Run the gateway locally (needs --config and a kubeconfig).
+	go run ./cmd/gateway --config config/gateway/gateway.yaml
 
 .PHONY: docker-build
 docker-build: ## Build the manager image.

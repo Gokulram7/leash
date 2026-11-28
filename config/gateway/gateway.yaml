@@ -1,0 +1,18 @@
+# Leash gateway registry. Agents reach providers at /<name>/... and MCP servers
+# at /mcp/<name>. With auth set, the gateway adds the credential itself (from
+# the leash-gateway-credentials Secret), so agents never hold it.
+providers:
+  anthropic:
+    url: https://api.anthropic.com
+    # auth:
+    #   header: x-api-key
+    #   valueFromEnv: ANTHROPIC_API_KEY
+  openai:
+    url: https://api.openai.com
+    # auth:
+    #   header: Authorization
+    #   prefix: "Bearer "
+    #   valueFromEnv: OPENAI_API_KEY
+mcpServers: {}
+  # github:
+  #   url: http://github-mcp.mcp.svc:8080/mcp

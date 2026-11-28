@@ -1,0 +1,11 @@
+resources:
+- service_account.yaml
+- role.yaml
+- role_binding.yaml
+- deployment.yaml
+- service.yaml
+
+configMapGenerator:
+- name: gateway-config
+  files:
+  - gateway.yaml

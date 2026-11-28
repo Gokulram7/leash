@@ -30,6 +30,8 @@ const ciliumPodNamespaceLabel = "k8s:io.kubernetes.pod.namespace"
 type CiliumBackend struct {
 	// ClusterDomain is used to allow DNS lookups of in-cluster endpoint services.
 	ClusterDomain string
+	// Gateway, if set, is allowed for policies that use it.
+	Gateway *GatewayTarget
 }
 
 var _ Backend = &CiliumBackend{}
@@ -47,7 +49,7 @@ func (b *CiliumBackend) Apply(p *leashv1alpha1.AgentPolicy, obj client.Object) (
 	if !ok {
 		return nil, fmt.Errorf("cilium backend: expected *unstructured.Unstructured, got %T", obj)
 	}
-	spec, err := BuildCiliumPolicySpec(p, b.ClusterDomain)
+	spec, err := BuildCiliumPolicySpec(p, b.ClusterDomain, b.Gateway)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +60,7 @@ func (b *CiliumBackend) Apply(p *leashv1alpha1.AgentPolicy, obj client.Object) (
 // BuildCiliumPolicySpec returns the spec of the CiliumNetworkPolicy for p. Values
 // are JSON-compatible (strings, bools, maps and slices) so they are safe to store
 // in an unstructured object.
-func BuildCiliumPolicySpec(p *leashv1alpha1.AgentPolicy, clusterDomain string) (map[string]interface{}, error) {
+func BuildCiliumPolicySpec(p *leashv1alpha1.AgentPolicy, clusterDomain string, gw *GatewayTarget) (map[string]interface{}, error) {
 	if err := ValidatePolicy(p); err != nil {
 		return nil, err
 	}
@@ -78,7 +80,7 @@ func BuildCiliumPolicySpec(p *leashv1alpha1.AgentPolicy, clusterDomain string) (
 		return spec, nil
 	}
 
-	egress := buildCiliumEgress(p, clusterDomain)
+	egress := buildCiliumEgress(p, clusterDomain, gw)
 	if len(egress) == 0 {
 		// Nothing allowed: deny explicitly rather than rely on default-deny semantics.
 		spec["egressDeny"] = ciliumDenyAll()
@@ -88,7 +90,7 @@ func BuildCiliumPolicySpec(p *leashv1alpha1.AgentPolicy, clusterDomain string) (
 	return spec, nil
 }
 
-func buildCiliumEgress(p *leashv1alpha1.AgentPolicy, clusterDomain string) []interface{} {
+func buildCiliumEgress(p *leashv1alpha1.AgentPolicy, clusterDomain string, gw *GatewayTarget) []interface{} {
 	e := p.Spec.Egress
 	var rules, dnsNames []interface{}
 	seenDNS := map[string]bool{}
@@ -118,7 +120,7 @@ func buildCiliumEgress(p *leashv1alpha1.AgentPolicy, clusterDomain string) []int
 		})
 	}
 
-	for _, ep := range e.Endpoints {
+	for _, ep := range egressEndpoints(p, gw) {
 		ns := endpointNamespace(p, ep)
 		rule := map[string]interface{}{
 			"toEndpoints": []interface{}{ciliumSelector(ep.Selector, map[string]string{ciliumPodNamespaceLabel: ns})},

@@ -45,9 +45,100 @@ type AgentPolicySpec struct {
 	Egress EgressSpec `json:"egress,omitempty"`
 
 	// Frozen is the kill switch. When true, all egress from the selected agents is
-	// denied, including DNS, regardless of the allowlist.
+	// denied, including DNS, regardless of the allowlist. The Leash gateway also
+	// refuses every model and MCP call from them.
 	// +optional
 	Frozen bool `json:"frozen,omitempty"`
+
+	// Models restricts model API calls the agents send through the Leash gateway.
+	// When set, egress to the gateway is allowed automatically. If unset, the
+	// gateway refuses model calls from these agents.
+	// +optional
+	Models *ModelPolicy `json:"models,omitempty"`
+
+	// MCP restricts MCP tool use through the Leash gateway. When set, egress to the
+	// gateway is allowed automatically. If unset, the gateway refuses MCP calls
+	// from these agents.
+	// +optional
+	MCP *MCPPolicy `json:"mcp,omitempty"`
+}
+
+// ModelPolicy restricts model API calls.
+type ModelPolicy struct {
+	// Allow lists the models the agents may call. Entries may use * globs, for
+	// example claude-sonnet-* or gpt-4.1-mini.
+	// +required
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	Allow []string `json:"allow"`
+
+	// DailyTokenBudget caps input plus output tokens per UTC day, shared by every
+	// agent this policy selects. Once it is used up the gateway answers 429 until
+	// midnight UTC: agents are paused, not killed. A call already in flight may
+	// overshoot the budget slightly.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	DailyTokenBudget *int64 `json:"dailyTokenBudget,omitempty"`
+}
+
+// MCPPolicy restricts MCP tool use.
+type MCPPolicy struct {
+	// Servers the agents may use, named as in the gateway's MCP server registry.
+	// Servers that are not listed are refused.
+	// +required
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	Servers []MCPServerRule `json:"servers"`
+
+	// ApprovalTimeout is how long a tool call waits for a human decision before it
+	// is refused. Between 30s and 1h; defaults to 5m.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('30s') && duration(self) <= duration('1h')",message="approvalTimeout must be between 30s and 1h"
+	ApprovalTimeout *metav1.Duration `json:"approvalTimeout,omitempty"`
+}
+
+// MCPServerRule sets which tools of one MCP server the agents may call.
+// Rules are checked in order: denyTools, then requireApproval, then allowTools.
+type MCPServerRule struct {
+	// Name of the server in the gateway's MCP server registry.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// AllowTools lists the tools (with * globs) the agents may call. If empty,
+	// every tool that is not denied is allowed.
+	// +optional
+	// +listType=atomic
+	AllowTools []string `json:"allowTools,omitempty"`
+
+	// DenyTools lists tools (with * globs) that are always refused. Denied tools
+	// are also hidden from tools/list.
+	// +optional
+	// +listType=atomic
+	DenyTools []string `json:"denyTools,omitempty"`
+
+	// RequireApproval lists tools (with * globs) that need a human to approve each
+	// call, through a ToolApproval resource.
+	// +optional
+	// +listType=atomic
+	RequireApproval []string `json:"requireApproval,omitempty"`
+}
+
+// TokenUsage is the gateway's model token count for the current UTC day.
+type TokenUsage struct {
+	// Day is the UTC date (YYYY-MM-DD) the counts are for.
+	Day string `json:"day,omitempty"`
+	// InputTokens used today.
+	InputTokens int64 `json:"inputTokens,omitempty"`
+	// OutputTokens used today.
+	OutputTokens int64 `json:"outputTokens,omitempty"`
+	// TotalTokens is input plus output.
+	TotalTokens int64 `json:"totalTokens,omitempty"`
+	// Exhausted is true once the daily budget is used up.
+	Exhausted bool `json:"exhausted,omitempty"`
 }
 
 // EgressSpec is an allowlist of egress destinations.
@@ -173,6 +264,10 @@ type AgentPolicyStatus struct {
 	// +optional
 	FrozenAt *metav1.Time `json:"frozenAt,omitempty"`
 
+	// Usage is today's model token usage, written by the Leash gateway.
+	// +optional
+	Usage *TokenUsage `json:"usage,omitempty"`
+
 	// Conditions: Ready and Degraded.
 	// +optional
 	// +listType=map
@@ -187,6 +282,8 @@ type AgentPolicyStatus struct {
 // +kubebuilder:printcolumn:name="Backend",type=string,JSONPath=`.status.backend`
 // +kubebuilder:printcolumn:name="Frozen",type=boolean,JSONPath=`.spec.frozen`
 // +kubebuilder:printcolumn:name="Degraded",type=string,JSONPath=`.status.conditions[?(@.type=="Degraded")].status`
+// +kubebuilder:printcolumn:name="Tokens Today",type=integer,JSONPath=`.status.usage.totalTokens`
+// +kubebuilder:printcolumn:name="Budget",type=integer,JSONPath=`.spec.models.dailyTokenBudget`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // AgentPolicy keeps a set of AI agent pods on a leash: an egress allowlist and a kill switch.
