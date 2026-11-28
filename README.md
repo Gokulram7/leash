@@ -133,6 +133,18 @@ also written as one JSON line with `"type":"leash.audit"`, ready for Loki or any
 log pipeline. The chart can ship a Grafana dashboard
 (`--set audit.grafanaDashboard.enabled=true`). See [docs/audit.md](docs/audit.md).
 
+## kubectl leash
+
+```sh
+kubectl leash status -n agents            # policies, today's tokens, running agents, pending approvals
+kubectl leash approvals -n agents         # held tool calls
+kubectl leash approve <name> -n agents    # or: deny <name> --reason "..."
+kubectl leash freeze claude-agent -n agents
+```
+
+Binaries for Linux, macOS and Windows are on each release; see
+[docs/kubectl-leash.md](docs/kubectl-leash.md).
+
 ## Vault credentials
 
 ```yaml
@@ -239,5 +251,6 @@ latest `main`, then publishes the images, the GitHub release with
 - [ ] Interactive Slack approve/deny buttons; budgets shared across gateway replicas
 - [x] One-command kind demo that doubles as the e2e test; multi-arch release pipeline
 - [x] **M4:** `AgentRun` per agent pod, JSON audit trail for Loki, Grafana dashboard
-- [ ] Freeze also scales agents to zero and revokes leases; `kubectl leash freeze` plugin
+- [x] `kubectl leash` plugin: status, runs, approvals, approve/deny, freeze/unfreeze
+- [ ] Freeze also scales agents to zero and revokes leases
 - [ ] Admission check that warns when other policies widen an agent's egress
