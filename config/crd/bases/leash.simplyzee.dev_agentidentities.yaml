@@ -19,11 +19,18 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
     - jsonPath: .spec.serviceAccountName
       name: ServiceAccount
       type: string
-    - jsonPath: .spec.vault.role
+    - jsonPath: .status.vault.role
       name: Vault Role
+      type: string
+    - jsonPath: .spec.policyRef.name
+      name: Policy
+      priority: 1
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -31,8 +38,9 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: AgentIdentity gives agents a scoped identity and short-lived
-          credentials (preview).
+        description: |-
+          AgentIdentity gives agents a scoped ServiceAccount and short-lived Vault credentials
+          that the AgentPolicy kill switch can cut off instantly.
         properties:
           apiVersion:
             description: |-
@@ -52,90 +60,70 @@ spec:
           metadata:
             type: object
           spec:
-            description: |-
-              AgentIdentitySpec binds agent pods to a ServiceAccount and short-lived Vault credentials.
-
-              API preview: the AgentIdentity controller lands in milestone 2. Until then this
-              resource is accepted and stored, but nothing acts on it.
+            description: AgentIdentitySpec gives agents a ServiceAccount and short-lived
+              Vault credentials.
             properties:
-              agentSelector:
-                description: AgentSelector selects the agent pods, in this namespace,
-                  this identity applies to.
+              policyRef:
+                description: |-
+                  PolicyRef names an AgentPolicy in this namespace. When that policy's kill
+                  switch is engaged, this identity's Vault entity is disabled too, so every
+                  token the agents hold stops working immediately.
                 properties:
-                  matchExpressions:
-                    description: matchExpressions is a list of label selector requirements.
-                      The requirements are ANDed.
-                    items:
-                      description: |-
-                        A label selector requirement is a selector that contains values, a key, and an operator that
-                        relates the key and values.
-                      properties:
-                        key:
-                          description: key is the label key that the selector applies
-                            to.
-                          type: string
-                        operator:
-                          description: |-
-                            operator represents a key's relationship to a set of values.
-                            Valid operators are In, NotIn, Exists and DoesNotExist.
-                          type: string
-                        values:
-                          description: |-
-                            values is an array of string values. If the operator is In or NotIn,
-                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
-                            the values array must be empty. This array is replaced during a strategic
-                            merge patch.
-                          items:
-                            type: string
-                          type: array
-                          x-kubernetes-list-type: atomic
-                      required:
-                      - key
-                      - operator
-                      type: object
-                    type: array
-                    x-kubernetes-list-type: atomic
-                  matchLabels:
-                    additionalProperties:
-                      type: string
-                    description: |-
-                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
-                      map is equivalent to an element of matchExpressions, whose key field is "key", the
-                      operator is "In", and the values array contains only "value". The requirements are ANDed.
-                    type: object
+                  name:
+                    description: Name of the AgentPolicy.
+                    minLength: 1
+                    type: string
+                required:
+                - name
                 type: object
-                x-kubernetes-map-type: atomic
               serviceAccountName:
-                description: ServiceAccountName the agents must run as.
+                description: |-
+                  ServiceAccountName the agents run as. Leash creates it if it doesn't exist,
+                  and leaves an existing one untouched.
+                maxLength: 253
                 minLength: 1
                 type: string
               vault:
-                description: Vault issues short-lived credentials per agent run.
+                description: |-
+                  Vault issues the agents short-lived tokens through the Kubernetes auth method.
+                  Leash manages a Vault ACL policy, an auth role and an identity entity for it.
                 properties:
                   authMount:
                     default: kubernetes
-                    description: AuthMount is the Kubernetes auth mount path. Defaults
-                      to kubernetes.
-                    type: string
-                  role:
-                    description: Role is the Vault role to log in with.
-                    minLength: 1
+                    description: AuthMount is the path of the Kubernetes auth method
+                      the agents log in with.
+                    pattern: ^[A-Za-z0-9_\-.]+(/[A-Za-z0-9_\-.]+)*$
                     type: string
                   secretPaths:
-                    description: SecretPaths the agent may read.
+                    description: |-
+                      SecretPaths the agents may read, for example
+                      secret/data/agents/claude/github-token or database/creds/readonly.
+                      Later path segments may use Vault globs (* and +). The first segment must be
+                      a literal mount name, and sys/, auth/ and identity/ are not allowed.
                     items:
+                      pattern: ^[A-Za-z0-9_\-.]+/[A-Za-z0-9_\-./+*]*$
                       type: string
+                    maxItems: 32
+                    minItems: 1
                     type: array
                     x-kubernetes-list-type: atomic
+                    x-kubernetes-validations:
+                    - message: sys/, auth/ and identity/ paths are not allowed
+                      rule: self.all(p, !p.startsWith('sys/') && !p.startsWith('auth/')
+                        && !p.startsWith('identity/'))
                   ttl:
-                    description: TTL caps the lifetime of issued credentials, for
-                      example 15m.
+                    description: |-
+                      TTL of tokens issued to the agents, between 1m and 24h. Defaults to 15m.
+                      Tokens cannot be renewed past it, so agents must log in again.
                     type: string
+                    x-kubernetes-validations:
+                    - message: ttl must be between 1m and 24h
+                      rule: duration(self) >= duration('1m') && duration(self) <=
+                        duration('24h')
                 required:
-                - role
+                - secretPaths
                 type: object
             required:
-            - agentSelector
             - serviceAccountName
             type: object
           status:
@@ -200,9 +188,52 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              frozenAt:
+                description: FrozenAt is when the linked AgentPolicy's kill switch
+                  last disabled this identity.
+                format: date-time
+                type: string
               observedGeneration:
                 format: int64
                 type: integer
+              phase:
+                description: Phase is Active, Frozen or Error.
+                enum:
+                - Active
+                - Frozen
+                - Error
+                type: string
+              serviceAccount:
+                description: ServiceAccount the agents run as.
+                type: string
+              vault:
+                description: Vault reports the managed Vault objects.
+                properties:
+                  authMount:
+                    description: |-
+                      AuthMount and Role the agents log in with:
+                      vault write auth/<authMount>/login role=<role> jwt=<service account token>
+                    type: string
+                  entityAlias:
+                    description: EntityAlias is <namespace>/<serviceAccountName> on
+                      the auth mount.
+                    type: string
+                  entityID:
+                    description: EntityID of the Vault identity entity the agents'
+                      tokens belong to.
+                    type: string
+                  entityManaged:
+                    description: |-
+                      EntityManaged is true when Leash created the entity, and so deletes it with
+                      the identity. An entity Vault created on an earlier login is re-enabled and
+                      left in place instead.
+                    type: boolean
+                  policy:
+                    description: Policy is the Vault ACL policy granting read on secretPaths.
+                    type: string
+                  role:
+                    type: string
+                type: object
             type: object
         required:
         - spec

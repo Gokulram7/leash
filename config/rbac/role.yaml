@@ -12,6 +12,15 @@ rules:
   - create
   - patch
 - apiGroups:
+  - ""
+  resources:
+  - serviceaccounts
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
   - cilium.io
   resources:
   - ciliumnetworkpolicies
@@ -26,6 +35,7 @@ rules:
 - apiGroups:
   - leash.simplyzee.dev
   resources:
+  - agentidentities
   - agentpolicies
   verbs:
   - get
@@ -36,12 +46,14 @@ rules:
 - apiGroups:
   - leash.simplyzee.dev
   resources:
+  - agentidentities/finalizers
   - agentpolicies/finalizers
   verbs:
   - update
 - apiGroups:
   - leash.simplyzee.dev
   resources:
+  - agentidentities/status
   - agentpolicies/status
   verbs:
   - get
