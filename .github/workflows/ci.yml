@@ -18,13 +18,14 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # Until `make bootstrap` output (go.sum, CRDs, RBAC) is committed, resolve it here.
-      # Once committed, swap this for a `git diff --exit-code` check after `make generate manifests`.
-      - name: Resolve modules
-        run: go mod tidy
-
-      - name: Generate code and manifests
-        run: make generate manifests
+      - name: Check generated files are up to date
+        run: |
+          go mod tidy
+          make generate manifests
+          if ! git diff --exit-code; then
+            echo "::error::Generated files are stale. Run 'make bootstrap' (or the bootstrap workflow) and commit the result."
+            exit 1
+          fi
 
       - name: Test
         run: make test
