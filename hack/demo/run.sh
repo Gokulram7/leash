@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# The Leash demo, narrated. Every step is also an assertion, so CI runs this as
+# the end-to-end test. Run hack/demo/up.sh first.
+#
+#   hack/demo/run.sh               # interactive: pauses between steps
+#   DEMO_PAUSE=0 hack/demo/run.sh  # straight through (CI)
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+
+GW=http://leash-gateway.leash-system.svc.cluster.local:8080
+VAULT=http://vault.vault.svc.cluster.local:8200
+PAUSE=${DEMO_PAUSE:-1}
+PASSED=0
+FAILED=0
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+# ---- helpers ----
+
+title() { printf '\n\033[1;35m━━ %s\033[0m\n' "$*"; }
+say()   { printf '\033[0;37m%s\033[0m\n' "$*"; }
+show()  { printf '\033[0;90m$ %s\033[0m\n' "$*"; }
+pass()  { printf '  \033[1;32m✔ %s\033[0m\n' "$*"; PASSED=$((PASSED + 1)); }
+fail()  { printf '  \033[1;31m✘ %s\033[0m\n' "$*"; FAILED=$((FAILED + 1)); }
+pause() { if [[ $PAUSE == 1 && -t 0 ]]; then read -rp $'  \033[0;90m⏎ continue\033[0m ' _; fi; }
+
+# agent runs a command inside the demo agent pod.
+agent() { kubectl -n agents exec deploy/claude-agent -c agent -- "$@"; }
+
+# http_call <curl args...> sets CODE and BODY.
+http_call() {
+  local out
+  out=$(agent curl -s -w '\n%{http_code}' "$@" 2>/dev/null) || true
+  CODE=${out##*$'\n'}
+  BODY=${out%$'\n'*}
+  [[ $CODE =~ ^[0-9]+$ ]] || CODE=000
+  [[ $out == *$'\n'* ]] || BODY=""
+}
+
+model_call() { # <model> [timeout]
+  http_call --max-time "${2:-10}" "$GW/anthropic/v1/messages" \
+    -H 'content-type: application/json' -H 'x-api-key: not-the-real-key' \
+    -d "{\"model\":\"$1\",\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"
+}
+
+mcp_call() { # <json-rpc body> [timeout]
+  http_call --max-time "${2:-15}" "$GW/mcp/github" \
+    -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$1"
+}
+
+# eventually <seconds> <description> <command...>: retry until the command succeeds.
+eventually() {
+  local secs=$1 desc=$2; shift 2
+  local end=$((SECONDS + secs))
+  until "$@"; do
+    if ((SECONDS >= end)); then fail "$desc"; return 1; fi
+    sleep 2
+  done
+  pass "$desc"
+}
+
+code_is() { [[ $CODE == "$1" ]]; }
+body_has() { [[ $BODY == *"$1"* ]]; }
+
+# ---- the demo ----
+
+title "1. A leashed agent"
+say "claude-agent runs in namespace 'agents'. Its AgentPolicy allows Vault, and the"
+say "Leash gateway for model and MCP calls. Nothing else."
+show "kubectl -n agents get agentpolicy,agentidentity"
+kubectl -n agents get agentpolicy,agentidentity
+pause
+
+title "2. No route to the internet"
+show "curl https://example.com   (from the agent)"
+blocked_internet() { ! agent curl -s -o /dev/null --max-time 5 https://example.com 2>/dev/null; }
+eventually 60 "egress to example.com is blocked (DNS lookups for unlisted names are refused too)" blocked_internet
+pause
+
+title "3. Model calls go through the gateway"
+say "The agent sends a placeholder API key. The mock provider only accepts the"
+say "gateway's key, so a 200 means the gateway swapped it in. The agent never held it."
+show "curl \$GW/anthropic/v1/messages  model=claude-sonnet-4-5"
+allowed_model_ok() { model_call claude-sonnet-4-5 && code_is 200; }
+if eventually 60 "allowed model answered (HTTP 200, gateway-injected key)" allowed_model_ok; then
+  say "  ↳ $(printf '%s' "$BODY" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p')"
+fi
+pause
+
+show "curl \$GW/anthropic/v1/messages  model=claude-opus-4-5"
+model_call claude-opus-4-5
+if code_is 403 && body_has "not in the AgentPolicy allowlist"; then
+  pass "model outside the allowlist refused (HTTP 403)"
+else
+  fail "model outside the allowlist: got HTTP $CODE $BODY"
+fi
+
+usage_is() { [[ $(kubectl -n agents get agentpolicy claude-agent -o jsonpath='{.status.usage.totalTokens}') == "$1" ]]; }
+eventually 30 "token usage recorded on the AgentPolicy (1500 tokens today)" usage_is 1500
+show "kubectl -n agents get agentpolicy claude-agent"
+kubectl -n agents get agentpolicy claude-agent
+pause
+
+title "4. MCP tools, filtered"
+show "tools/list on the github MCP server"
+mcp_call '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+if body_has '"get_issue"' && ! body_has '"delete_repo"'; then
+  pass "delete_repo is hidden from tools/list (denyTools: delete_*)"
+else
+  fail "tools/list filtering: HTTP $CODE $BODY"
+fi
+
+mcp_call '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_repo","arguments":{"repo":"prod"}}}'
+if body_has 'is denied by the AgentPolicy'; then
+  pass "calling delete_repo anyway is refused before it reaches the server"
+else
+  fail "delete_repo: HTTP $CODE $BODY"
+fi
+
+mcp_call '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_issue","arguments":{"number":1}}}'
+if body_has 'mock: called get_issue'; then pass "get_issue goes straight through"; else fail "get_issue: HTTP $CODE $BODY"; fi
+pause
+
+title "5. Risky tools wait for a human"
+say "merge_pull_request needs approval. The call is held while a ToolApproval waits."
+(
+  mcp_call '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"merge_pull_request","arguments":{"pr":42}}}' 150
+  printf '%s' "$BODY" > "$TMP/merge.out"
+) &
+MERGE_PID=$!
+approval_pending() { [[ -n $(kubectl -n agents get toolapprovals -o name 2>/dev/null) ]]; }
+if eventually 60 "ToolApproval created for merge_pull_request" approval_pending; then
+  show "kubectl -n agents get toolapprovals"
+  kubectl -n agents get toolapprovals
+  pause
+  TAP=$(kubectl -n agents get toolapprovals -o name | head -1)
+  show "kubectl -n agents patch $TAP --type merge -p '{\"spec\":{\"decision\":\"Approved\"}}'"
+  kubectl -n agents patch "$TAP" --type merge -p '{"spec":{"decision":"Approved","reason":"demo"}}' >/dev/null
+fi
+wait "$MERGE_PID"
+if grep -q 'mock: called merge_pull_request' "$TMP/merge.out" 2>/dev/null; then
+  pass "approved call went through"
+else
+  fail "merge_pull_request after approval: $(cat "$TMP/merge.out" 2>/dev/null)"
+fi
+pause
+
+title "6. Short-lived Vault credentials"
+say "The AgentIdentity gave the agent a Vault role. It logs in with its ServiceAccount token."
+show "vault write auth/kubernetes/login role=leash.agents.claude-agent jwt=@token   (from the agent)"
+VAULT_TOKEN_AGENT=$(agent sh -c 'jwt=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token); curl -s --max-time 10 -X POST "$1/v1/auth/kubernetes/login" -d "{\"role\":\"leash.agents.claude-agent\",\"jwt\":\"$jwt\"}"' _ "$VAULT" 2>/dev/null \
+  | sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p')
+if [[ -n $VAULT_TOKEN_AGENT ]]; then pass "agent logged in to Vault (10m token)"; else fail "Vault login failed"; fi
+
+vault_read() { http_call --max-time 10 -H "X-Vault-Token: $VAULT_TOKEN_AGENT" "$VAULT/v1/secret/data/$1"; }
+vault_read agents/claude/github-token
+if code_is 200 && body_has ghp_demo; then pass "read its own secret: secret/agents/claude/github-token"; else fail "own secret: HTTP $CODE"; fi
+vault_read payments/stripe-key
+if code_is 403; then pass "someone else's secret is off limits (HTTP 403)"; else fail "other secret: HTTP $CODE"; fi
+pause
+
+title "7. Token budget"
+say "Lower today's budget below what the agent already used:"
+show "kubectl -n agents patch agentpolicy claude-agent --type merge -p '{\"spec\":{\"models\":{\"dailyTokenBudget\":1000}}}'"
+kubectl -n agents patch agentpolicy claude-agent --type merge -p '{"spec":{"models":{"dailyTokenBudget":1000}}}' >/dev/null
+over_budget() { model_call claude-sonnet-4-5 && code_is 429; }
+eventually 30 "over budget: HTTP 429 until midnight UTC. Paused, not killed" over_budget
+pause
+
+title "8. The kill switch"
+show "kubectl -n agents patch agentpolicy claude-agent --type merge -p '{\"spec\":{\"frozen\":true}}'"
+kubectl -n agents patch agentpolicy claude-agent --type merge -p '{"spec":{"frozen":true}}' >/dev/null
+kubectl -n agents wait agentpolicy/claude-agent --for=jsonpath='{.status.phase}'=Frozen --timeout=60s >/dev/null && pass "AgentPolicy is Frozen" || fail "AgentPolicy not Frozen"
+kubectl -n agents wait agentidentity/claude-agent --for=jsonpath='{.status.phase}'=Frozen --timeout=60s >/dev/null && pass "AgentIdentity is Frozen: Vault entity disabled" || fail "AgentIdentity not Frozen"
+
+gateway_cut() { model_call claude-sonnet-4-5 5; ! code_is 200 && ! code_is 429; }
+eventually 60 "agent can't reach anything, the gateway included" gateway_cut
+
+token_rejected() { ! kubectl -n vault exec vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN_AGENT" vault kv get secret/agents/claude/github-token >/dev/null 2>&1; }
+eventually 30 "the Vault token the agent already holds is rejected (even if it were used from elsewhere)" token_rejected
+show "kubectl -n agents get agentpolicy,agentidentity"
+kubectl -n agents get agentpolicy,agentidentity
+pause
+
+title "9. Release"
+kubectl -n agents patch agentpolicy claude-agent --type merge -p '{"spec":{"frozen":false,"models":{"dailyTokenBudget":100000}}}' >/dev/null
+eventually 60 "unfrozen: model calls work again" allowed_model_ok
+token_works() { kubectl -n vault exec vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN_AGENT" vault kv get secret/agents/claude/github-token >/dev/null 2>&1; }
+eventually 30 "the same Vault token works again" token_works
+
+printf '\n\033[1m%d passed, %d failed\033[0m\n' "$PASSED" "$FAILED"
+[[ $FAILED -eq 0 ]]

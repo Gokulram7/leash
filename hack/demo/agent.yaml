@@ -1,0 +1,76 @@
+# The demo agent: a curl pod standing in for an AI agent, and its leash.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agents
+---
+apiVersion: leash.simplyzee.dev/v1alpha1
+kind: AgentPolicy
+metadata:
+  name: claude-agent
+  namespace: agents
+spec:
+  agentSelector:
+    matchLabels:
+      app: claude-agent
+  egress:
+    # Vault, for credentials. Nothing else: no internet, and no direct route
+    # to the model provider. Egress to the Leash gateway is added automatically.
+    endpoints:
+    - namespace: vault
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: vault
+      ports: [8200]
+  models:
+    allow: ["claude-sonnet-*", "claude-haiku-*"]
+    dailyTokenBudget: 100000
+  mcp:
+    approvalTimeout: 2m
+    servers:
+    - name: github
+      denyTools: ["delete_*"]
+      requireApproval: ["merge_pull_request"]
+---
+apiVersion: leash.simplyzee.dev/v1alpha1
+kind: AgentIdentity
+metadata:
+  name: claude-agent
+  namespace: agents
+spec:
+  serviceAccountName: claude-agent
+  policyRef:
+    name: claude-agent
+  vault:
+    ttl: 10m
+    secretPaths:
+    - secret/data/agents/claude/*
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: claude-agent
+  namespace: agents
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: claude-agent
+  template:
+    metadata:
+      labels:
+        app: claude-agent
+    spec:
+      serviceAccountName: claude-agent   # created by the AgentIdentity
+      dnsConfig:
+        options:
+        - name: ndots
+          value: "1"
+      containers:
+      - name: agent
+        image: curlimages/curl:8.10.1
+        command: ["sleep", "infinity"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          runAsUser: 100

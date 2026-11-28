@@ -1,0 +1,52 @@
+name: e2e
+
+# Runs the narrated demo (hack/demo) on a kind cluster with Cilium and Vault.
+# Every demo step is an assertion, so this is the end-to-end test.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: azure/setup-helm@v4
+
+      - uses: helm/kind-action@v1
+        with:
+          install_only: true
+
+      - name: Stand up the demo (kind, Cilium, Vault, Leash)
+        run: hack/demo/up.sh
+
+      - name: Run the demo
+        run: DEMO_PAUSE=0 hack/demo/run.sh
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          set +e
+          kubectl get pods -A -o wide
+          kubectl -n agents get agentpolicy,agentidentity,toolapprovals -o yaml
+          kubectl -n agents get ciliumnetworkpolicies -o yaml
+          kubectl -n leash-system logs deploy/leash-controller-manager --tail=300
+          kubectl -n leash-system logs deploy/leash-gateway --tail=300
+          kubectl -n upstreams logs deploy/mock-upstream --tail=100
+          kubectl -n vault logs vault-0 --tail=100
+          kubectl get events -A --sort-by=.lastTimestamp | tail -80
