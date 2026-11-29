@@ -62,6 +62,7 @@ Usage:
   kubectl leash approve NAME [--reason R]  Let a held tool call through
   kubectl leash deny NAME [--reason R]     Refuse a held tool call
   kubectl leash freeze POLICY              Kill switch: cut all egress for the policy's agents
+                                           (--scale-to-zero also stops their Deployments/StatefulSets)
   kubectl leash unfreeze POLICY            Release the kill switch
   kubectl leash version
 
@@ -185,7 +186,7 @@ func (env *Env) status(ctx context.Context, args []string) error {
 	for _, p := range policies.Items {
 		key := types.NamespacedName{Namespace: p.Namespace, Name: p.Name}
 		row := []string{p.Name, dash(p.Status.Phase), dash(p.Status.Backend), tokens(&p, today),
-			strconv.Itoa(running[key]), countOrDash(pending[key], "pending"), notes(&p)}
+			strconv.Itoa(running[key]), countOrDash(pending[key], "pending"), env.notes(&p)}
 		if env.All {
 			row = append([]string{p.Namespace}, row...)
 		}
@@ -209,12 +210,15 @@ func tokens(p *leashv1alpha1.AgentPolicy, today string) string {
 	return human(used)
 }
 
-func notes(p *leashv1alpha1.AgentPolicy) string {
+func (env *Env) notes(p *leashv1alpha1.AgentPolicy) string {
 	var out []string
 	if p.Status.Phase == leashv1alpha1.PhaseFrozen && p.Status.FrozenAt != nil {
 		out = append(out, "frozen since "+p.Status.FrozenAt.UTC().Format("2006-01-02 15:04Z"))
 	}
-	if u := p.Status.Usage; u != nil && u.Exhausted {
+	if n := len(p.Status.ScaledDown); n > 0 {
+		out = append(out, fmt.Sprintf("%d workload(s) scaled to zero", n))
+	}
+	if u := p.Status.Usage; u != nil && u.Exhausted && u.Day == env.Now().UTC().Format("2006-01-02") {
 		out = append(out, "budget spent")
 	}
 	if c := meta.FindStatusCondition(p.Status.Conditions, leashv1alpha1.ConditionDegraded); c != nil && c.Status == "True" {
@@ -408,6 +412,10 @@ func (env *Env) setFrozen(ctx context.Context, args []string, frozen bool) error
 	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	wait := fs.Bool("wait", true, "wait for the operator to confirm")
 	timeout := fs.Duration("timeout", 60*time.Second, "how long to wait")
+	var scale *bool
+	if frozen {
+		scale = fs.Bool("scale-to-zero", false, "also scale the agents' Deployments and StatefulSets to zero")
+	}
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -423,8 +431,12 @@ func (env *Env) setFrozen(ctx context.Context, args []string, frozen bool) error
 		}
 		return err
 	}
-	if p.Spec.Frozen != frozen {
-		patch, _ := json.Marshal(map[string]interface{}{"spec": map[string]bool{"frozen": frozen}})
+	spec := map[string]interface{}{"frozen": frozen}
+	if scale != nil && *scale {
+		spec["onFreeze"] = map[string]bool{"scaleToZero": true}
+	}
+	if p.Spec.Frozen != frozen || len(spec) > 1 {
+		patch, _ := json.Marshal(map[string]interface{}{"spec": spec})
 		if err := env.Client.Patch(ctx, p, client.RawPatch(types.MergePatchType, patch)); err != nil {
 			return err
 		}
@@ -451,7 +463,7 @@ func (env *Env) setFrozen(ctx context.Context, args []string, frozen bool) error
 			break
 		}
 		if p.Status.Phase == leashv1alpha1.PhaseError && p.Status.ObservedGeneration >= p.Generation {
-			return fmt.Errorf("AgentPolicy %s is in Error: %s", key.Name, notes(p))
+			return fmt.Errorf("AgentPolicy %s is in Error: %s", key.Name, env.notes(p))
 		}
 		if !env.Now().Before(deadline) {
 			return fmt.Errorf("timed out after %s waiting for AgentPolicy %s to be %s (phase %s); is the Leash operator running?",
@@ -466,6 +478,9 @@ func (env *Env) setFrozen(ctx context.Context, args []string, frozen bool) error
 
 	if frozen {
 		fmt.Fprintf(env.Out, "AgentPolicy %s is Frozen: all egress from its agents is denied (%s network policy).\n", key.Name, dash(p.Status.Backend))
+		for _, w := range p.Status.ScaledDown {
+			fmt.Fprintf(env.Out, "%s %s scaled to zero (%d replicas to restore on unfreeze).\n", w.Kind, w.Name, w.Replicas)
+		}
 	} else {
 		fmt.Fprintf(env.Out, "AgentPolicy %s is Enforced again: egress restored to its allowlist.\n", key.Name)
 	}

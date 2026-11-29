@@ -259,3 +259,16 @@ func TestHuman(t *testing.T) {
 		}
 	}
 }
+
+func TestFreezeScaleToZeroFlag(t *testing.T) {
+	env, _ := newEnv(t, fixtures()...)
+	mustRun(t, env, "freeze", "claude", "--scale-to-zero", "--wait=false")
+	p := &leashv1alpha1.AgentPolicy{}
+	_ = env.Client.Get(context.Background(), types.NamespacedName{Namespace: "agents", Name: "claude"}, p)
+	if !p.Spec.Frozen || p.Spec.OnFreeze == nil || !p.Spec.OnFreeze.ScaleToZero {
+		t.Fatalf("spec = %+v", p.Spec)
+	}
+	if err := Run(context.Background(), env, "unfreeze", []string{"claude", "--scale-to-zero"}); !IsUsage(err) {
+		t.Fatalf("unfreeze has no --scale-to-zero: %v", err)
+	}
+}

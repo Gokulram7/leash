@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -127,26 +128,35 @@ func TestAuditWriterLines(t *testing.T) {
 
 type memRunStore struct {
 	mu    sync.Mutex
-	prev  map[types.UID]*leashv1alpha1.AgentRunStatus
 	saved map[types.NamespacedName]*leashv1alpha1.AgentRun
-	loads int
+	fail  bool
+	adds  int
 }
 
-func (m *memRunStore) Load(_ context.Context, _ types.NamespacedName, uid types.UID) (*leashv1alpha1.AgentRunStatus, error) {
+func (m *memRunStore) Add(_ context.Context, delta *leashv1alpha1.AgentRun) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.loads++
-	return m.prev[uid], nil
-}
-
-func (m *memRunStore) Save(_ context.Context, run *leashv1alpha1.AgentRun) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	if m.fail {
+		return errors.New("api server unavailable")
+	}
+	m.adds++
 	if m.saved == nil {
 		m.saved = map[types.NamespacedName]*leashv1alpha1.AgentRun{}
 	}
-	m.saved[types.NamespacedName{Namespace: run.Namespace, Name: run.Name}] = run
+	key := types.NamespacedName{Namespace: delta.Namespace, Name: delta.Name}
+	run := m.saved[key]
+	if run == nil || run.Spec.PodUID != delta.Spec.PodUID {
+		run = &leashv1alpha1.AgentRun{ObjectMeta: delta.ObjectMeta, Spec: delta.Spec}
+		m.saved[key] = run
+	}
+	run.Status = MergeRunStatus(run.Status, delta.Status)
 	return nil
+}
+
+func (m *memRunStore) get() *leashv1alpha1.AgentRun {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.saved[types.NamespacedName{Namespace: "agents", Name: "claude-0"}]
 }
 
 func ev(action, decision string, mutate func(*audit.Event)) audit.Event {
@@ -159,12 +169,7 @@ func ev(action, decision string, mutate func(*audit.Event)) audit.Event {
 }
 
 func TestRunRecorderCountsAndFlushes(t *testing.T) {
-	store := &memRunStore{prev: map[types.UID]*leashv1alpha1.AgentRunStatus{
-		// Counted before a gateway restart.
-		"uid-1": {ModelCalls: 4, Tokens: leashv1alpha1.TokenCounts{Input: 100, Output: 20, Total: 120},
-			Models:    []leashv1alpha1.ModelUsage{{Name: "claude-sonnet-4-5", Calls: 4, InputTokens: 100, OutputTokens: 20}},
-			StartedAt: &metav1.Time{Time: time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)}},
-	}}
+	store := &memRunStore{}
 	r := NewRunRecorder(store)
 	r.now = func() time.Time { return time.Date(2026, 11, 28, 12, 5, 0, 0, time.UTC) }
 	sonnet := func(e *audit.Event) { e.Model = "claude-sonnet-4-5" }
@@ -181,7 +186,7 @@ func TestRunRecorderCountsAndFlushes(t *testing.T) {
 	if err := r.Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	run := store.saved[types.NamespacedName{Namespace: "agents", Name: "claude-0"}]
+	run := store.get()
 	if run == nil {
 		t.Fatal("run not saved")
 	}
@@ -189,16 +194,13 @@ func TestRunRecorderCountsAndFlushes(t *testing.T) {
 		t.Fatalf("spec = %+v", run.Spec)
 	}
 	st := run.Status
-	if st.ModelCalls != 5 || st.Tokens.Total != 160 || st.Tokens.Input != 130 || st.ToolCalls != 1 || st.Denied != 2 {
+	if st.ModelCalls != 1 || st.Tokens.Total != 40 || st.Tokens.Input != 30 || st.ToolCalls != 1 || st.Denied != 2 {
 		t.Fatalf("counts = %+v", st)
 	}
 	if st.Approvals != (leashv1alpha1.ApprovalCounts{Requested: 1, Approved: 1}) {
 		t.Fatalf("approvals = %+v", st.Approvals)
 	}
-	if st.StartedAt.Hour() != 9 {
-		t.Fatalf("startedAt should come from before the restart: %v", st.StartedAt)
-	}
-	if len(st.Models) != 1 || st.Models[0].Calls != 5 || st.Models[0].InputTokens != 130 {
+	if len(st.Models) != 1 || st.Models[0].Calls != 1 || st.Models[0].InputTokens != 30 {
 		t.Fatalf("models = %+v", st.Models)
 	}
 	if len(st.Tools) != 2 {
@@ -208,17 +210,54 @@ func TestRunRecorderCountsAndFlushes(t *testing.T) {
 		t.Fatalf("lastDenial = %+v", st.LastDenial)
 	}
 
-	// Nothing new: no write. New activity: written without reloading.
-	delete(store.saved, types.NamespacedName{Namespace: "agents", Name: "claude-0"})
-	if err := r.Flush(context.Background()); err != nil || len(store.saved) != 0 {
-		t.Fatalf("idle flush wrote %v (err %v)", store.saved, err)
+	// Nothing new: no write. A failed write is kept for the next flush.
+	if err := r.Flush(context.Background()); err != nil || store.adds != 1 {
+		t.Fatalf("idle flush: adds %d, err %v", store.adds, err)
 	}
+	r.Record(ev(audit.ActionModelCall, audit.Allowed, sonnet))
+	store.fail = true
+	if err := r.Flush(context.Background()); err == nil {
+		t.Fatal("want the store error")
+	}
+	store.fail = false
 	r.Record(ev(audit.ActionModelCall, audit.Allowed, sonnet))
 	if err := r.Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := store.saved[types.NamespacedName{Namespace: "agents", Name: "claude-0"}].Status.ModelCalls; got != 6 || store.loads != 1 {
-		t.Fatalf("modelCalls = %d, loads = %d", got, store.loads)
+	if got := store.get().Status; got.ModelCalls != 3 || got.Models[0].Calls != 3 {
+		t.Fatalf("after retry: modelCalls %d, models %+v", got.ModelCalls, got.Models)
+	}
+}
+
+func TestRunRecordersShareARun(t *testing.T) {
+	store := &memRunStore{}
+	a, b := NewRunRecorder(store), NewRunRecorder(store)
+	at := func(min int) func(*audit.Event) {
+		return func(e *audit.Event) {
+			e.Model = "claude-sonnet-4-5"
+			e.Time = time.Date(2026, 11, 28, 12, min, 0, 0, time.UTC)
+		}
+	}
+	a.Record(ev(audit.ActionModelCall, audit.Allowed, at(1)))
+	b.Record(ev(audit.ActionModelCall, audit.Allowed, at(0)))
+	b.Record(ev(audit.ActionModelCall, audit.Allowed, at(5)))
+	_ = a.Flush(context.Background())
+	_ = b.Flush(context.Background())
+	st := store.get().Status
+	if st.ModelCalls != 3 || st.Models[0].Calls != 3 {
+		t.Fatalf("calls split across replicas must add up: %+v", st)
+	}
+	if st.StartedAt.Minute() != 0 || st.LastActivity.Minute() != 5 {
+		t.Fatalf("startedAt %v, lastActivity %v", st.StartedAt, st.LastActivity)
+	}
+}
+
+func TestMergeRunStatusKeepsOperatorFields(t *testing.T) {
+	ended := metav1.NewTime(time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC))
+	stored := leashv1alpha1.AgentRunStatus{Phase: leashv1alpha1.RunCompleted, EndedAt: &ended, Denied: 1}
+	got := MergeRunStatus(stored, leashv1alpha1.AgentRunStatus{Denied: 2})
+	if got.Phase != leashv1alpha1.RunCompleted || got.EndedAt == nil || got.Denied != 3 {
+		t.Fatalf("got %+v", got)
 	}
 }
 
@@ -232,7 +271,7 @@ func TestRunRecorderCapsLists(t *testing.T) {
 	if err := r.Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(store.saved[types.NamespacedName{Namespace: "agents", Name: "claude-0"}].Status.Tools); n != maxRunTools {
+	if n := len(store.get().Status.Tools); n != maxRunTools {
 		t.Fatalf("tools = %d, want %d", n, maxRunTools)
 	}
 }

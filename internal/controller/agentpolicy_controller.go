@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -31,6 +32,9 @@ const (
 	ReasonEnforced         = "Enforced"
 	ReasonFrozen           = "Frozen"
 	ReasonUnfrozen         = "Unfrozen"
+	ReasonScaledToZero     = "ScaledToZero"
+	ReasonRestored         = "Restored"
+	ReasonScaleFailed      = "ScaleFailed"
 	ReasonInvalidPolicy    = "InvalidPolicy"
 	ReasonBackendError     = "BackendError"
 	ReasonUnsupportedRules = "UnsupportedRules"
@@ -45,7 +49,14 @@ type AgentPolicyReconciler struct {
 	Backend  Backend
 	// Audit receives kill-switch changes; nothing is recorded if nil.
 	Audit audit.Sink
+	// APIReader reads workloads uncached when the kill switch scales them, so the
+	// operator does not cache every Deployment in the cluster. Defaults to Client.
+	APIReader client.Reader
 }
+
+// frozenRecheck is how often a policy that scales to zero is checked while
+// frozen, to catch workloads scaled back up or created since.
+const frozenRecheck = 30 * time.Second
 
 func (r *AgentPolicyReconciler) audit(p *leashv1alpha1.AgentPolicy, action, reason string) {
 	if r.Audit != nil {
@@ -138,7 +149,60 @@ func (r *AgentPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	r.setDegraded(policy, original, warnings)
 
-	return ctrl.Result{}, r.updateStatus(ctx, policy, original)
+	result, err := r.reconcileScale(ctx, policy, original)
+	if err != nil {
+		if serr := r.updateStatus(ctx, policy, original); serr != nil {
+			log.Error(serr, "updating status")
+		}
+		return ctrl.Result{}, err
+	}
+	return result, r.updateStatus(ctx, policy, original)
+}
+
+// reconcileScale scales the agents' workloads to zero while frozen (when
+// spec.onFreeze.scaleToZero is set), and restores them afterwards.
+func (r *AgentPolicyReconciler) reconcileScale(ctx context.Context, p *leashv1alpha1.AgentPolicy, original *leashv1alpha1.AgentPolicyStatus) (ctrl.Result, error) {
+	scale := p.Spec.Frozen && p.Spec.OnFreeze != nil && p.Spec.OnFreeze.ScaleToZero
+	if !scale {
+		if len(p.Status.ScaledDown) == 0 {
+			return ctrl.Result{}, nil
+		}
+		restored := p.Status.ScaledDown
+		if err := r.restore(ctx, p); err != nil {
+			r.Recorder.Event(p, corev1.EventTypeWarning, ReasonScaleFailed, "Restoring agent workloads: "+err.Error())
+			return ctrl.Result{}, err
+		}
+		r.Recorder.Event(p, corev1.EventTypeNormal, ReasonRestored, "Restored "+describeScaled(restored))
+		r.audit(p, audit.ActionRestore, "restored "+describeScaled(restored))
+		return ctrl.Result{}, nil
+	}
+
+	note, err := r.scaleDown(ctx, p)
+	if err != nil {
+		r.Recorder.Event(p, corev1.EventTypeWarning, ReasonScaleFailed, "Scaling agent workloads to zero: "+err.Error())
+		return ctrl.Result{}, err
+	}
+	if !equality.Semantic.DeepEqual(original.ScaledDown, p.Status.ScaledDown) && len(p.Status.ScaledDown) > 0 {
+		r.Recorder.Event(p, corev1.EventTypeWarning, ReasonScaledToZero, "Scaled to zero: "+describeScaled(p.Status.ScaledDown))
+		r.audit(p, audit.ActionScaleToZero, "scaled to zero: "+describeScaled(p.Status.ScaledDown))
+	}
+	msg := "Kill switch engaged: all egress denied"
+	if n := len(p.Status.ScaledDown); n > 0 {
+		msg += fmt.Sprintf("; %d workload(s) scaled to zero", n)
+	}
+	if note != "" {
+		msg += "; " + note
+	}
+	setReady(p, leashv1alpha1.PhaseFrozen, metav1.ConditionTrue, ReasonFrozen, msg)
+	return ctrl.Result{RequeueAfter: frozenRecheck}, nil
+}
+
+func describeScaled(ws []leashv1alpha1.ScaledWorkload) string {
+	parts := make([]string, 0, len(ws))
+	for _, w := range ws {
+		parts = append(parts, fmt.Sprintf("%s/%s (%d replicas)", w.Kind, w.Name, w.Replicas))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func setReady(p *leashv1alpha1.AgentPolicy, phase string, status metav1.ConditionStatus, reason, message string) {

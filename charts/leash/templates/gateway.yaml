@@ -94,7 +94,10 @@ metadata:
 spec:
   replicas: {{ .Values.gateway.replicas }}
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       {{- include "leash.gateway.selectorLabels" . | nindent 6 }}
@@ -182,6 +185,17 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      topologySpreadConstraints:
+        {{- if .Values.gateway.topologySpreadConstraints }}
+        {{- toYaml .Values.gateway.topologySpreadConstraints | nindent 8 }}
+        {{- else }}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "leash.gateway.selectorLabels" . | nindent 14 }}
+        {{- end }}
       {{- with .Values.gateway.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
@@ -211,4 +225,19 @@ spec:
     - name: metrics
       port: {{ .Values.gateway.metricsPort }}
       targetPort: metrics
+{{- if gt (int .Values.gateway.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "leash.gateway.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "leash.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.gateway.podDisruptionBudget.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "leash.gateway.selectorLabels" . | nindent 6 }}
+{{- end }}
 {{- end }}

@@ -124,11 +124,12 @@ func main() {
 	}
 
 	if err := (&controller.AgentPolicyReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("leash"),
-		Backend:  backend,
-		Audit:    auditSink,
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorderFor("leash"),
+		Backend:   backend,
+		Audit:     auditSink,
+		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "AgentPolicy")
 		os.Exit(1)
