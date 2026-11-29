@@ -205,5 +205,25 @@ eventually 15 "operator audit log records the freeze" operator_audit
 show "kubectl -n leash-system logs deploy/leash-gateway | grep leash.audit | tail -3"
 kubectl -n leash-system logs deploy/leash-gateway --tail=-1 | grep '"type":"leash.audit"' | tail -3
 
+pause
+
+if command -v go >/dev/null; then
+  title "11. kubectl leash"
+  say "The same, from the kubectl plugin:"
+  go build -o bin/kubectl-leash ./cmd/kubectl-leash
+  export PATH="$PWD/bin:$PATH"
+  show "kubectl leash status -n agents"
+  OUT=$(kubectl leash status -n agents) && echo "$OUT"
+  [[ $OUT == *claude-agent*Enforced* ]] && pass "status shows the policy Enforced" || fail "status: $OUT"
+  show "kubectl leash runs -n agents"
+  OUT=$(kubectl leash runs -n agents) && echo "$OUT"
+  [[ $OUT == *"$POD"*claude-agent*Running* ]] && pass "runs shows the agent's AgentRun" || fail "runs: $OUT"
+  show "kubectl leash freeze claude-agent -n agents"
+  if kubectl leash freeze claude-agent -n agents; then pass "freeze waits for the operator to confirm"; else fail "kubectl leash freeze"; fi
+  show "kubectl leash unfreeze claude-agent -n agents"
+  if kubectl leash unfreeze claude-agent -n agents; then pass "unfreeze waits for the operator to confirm"; else fail "kubectl leash unfreeze"; fi
+  eventually 60 "model calls work again" allowed_model_ok
+fi
+
 printf '\n\033[1m%d passed, %d failed\033[0m\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]
