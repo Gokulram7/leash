@@ -146,12 +146,28 @@ On `:9090/metrics`:
   `approved`, `approval_denied` or `approval_error`
 - `leash_gateway_tokens_total{namespace,policy,provider,model,direction}`
 
+## Running several replicas
+
+The gateway runs 2 replicas by default (chart value `gateway.replicas`), with a
+PodDisruptionBudget, a rolling update that never drops below the current count,
+and a soft spread across nodes. Any replica can serve any agent:
+
+- **Token budgets are shared.** Each replica adds the tokens it metered to the
+  policy's `status.usage` every `--usage-flush-interval` (15s). Writes are
+  guarded by `resourceVersion` and retried on conflict, so no count is lost.
+  Between flushes a replica checks the budget against the latest stored total
+  plus what it hasn't written yet.
+- **AgentRuns are shared** the same way: each replica adds its counts to the
+  pod's run.
+- **Approvals** wait on the replica that holds the call; any replica, the
+  plugin or Slack can be where the decision comes from.
+
 ## Limits
 
-- **One replica.** Token counts are kept in memory and saved to
-  `status.usage` every 15s, then reloaded from there after a restart. Several
-  replicas would each count separately.
-- **Budgets are soft.** A call in flight when the budget runs out still finishes.
+- **Budgets are soft.** A call in flight when the budget runs out still
+  finishes, and with several replicas a budget can be overshot by roughly what
+  the other replicas spend in one flush interval. Lower `--usage-flush-interval`
+  for a tighter limit, at the cost of more API writes.
 - **Cache tokens count in full.** Anthropic cache reads and writes are counted
   as input tokens.
 - **Globs use Go `path.Match` rules.** `*` doesn't match `/`, so a model name such

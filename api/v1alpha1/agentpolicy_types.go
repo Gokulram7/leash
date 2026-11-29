@@ -50,6 +50,10 @@ type AgentPolicySpec struct {
 	// +optional
 	Frozen bool `json:"frozen,omitempty"`
 
+	// OnFreeze says what else the kill switch does, beyond cutting egress.
+	// +optional
+	OnFreeze *FreezeSpec `json:"onFreeze,omitempty"`
+
 	// Models restricts model API calls the agents send through the Leash gateway.
 	// When set, egress to the gateway is allowed automatically. If unset, the
 	// gateway refuses model calls from these agents.
@@ -125,6 +129,25 @@ type MCPServerRule struct {
 	// +optional
 	// +listType=atomic
 	RequireApproval []string `json:"requireApproval,omitempty"`
+}
+
+// FreezeSpec says what else the kill switch does.
+type FreezeSpec struct {
+	// ScaleToZero scales the Deployments and StatefulSets that own the selected
+	// agent pods to zero while frozen, and restores their replicas on unfreeze.
+	// Pods with no such owner stay running, isolated.
+	// +optional
+	ScaleToZero bool `json:"scaleToZero,omitempty"`
+}
+
+// ScaledWorkload is a workload the kill switch scaled to zero.
+type ScaledWorkload struct {
+	// Kind is Deployment or StatefulSet.
+	// +kubebuilder:validation:Enum=Deployment;StatefulSet
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// Replicas to restore on unfreeze.
+	Replicas int32 `json:"replicas"`
 }
 
 // TokenUsage is the gateway's model token count for the current UTC day.
@@ -259,6 +282,12 @@ type AgentPolicyStatus struct {
 	// NetworkPolicy is the name of the generated CiliumNetworkPolicy or NetworkPolicy.
 	// +optional
 	NetworkPolicy string `json:"networkPolicy,omitempty"`
+
+	// ScaledDown lists the workloads the kill switch scaled to zero, to be
+	// restored on unfreeze.
+	// +optional
+	// +listType=atomic
+	ScaledDown []ScaledWorkload `json:"scaledDown,omitempty"`
 
 	// FrozenAt is when the kill switch was last engaged.
 	// +optional

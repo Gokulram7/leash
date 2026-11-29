@@ -376,6 +376,17 @@ spec:
                 required:
                 - allow
                 type: object
+              onFreeze:
+                description: OnFreeze says what else the kill switch does, beyond
+                  cutting egress.
+                properties:
+                  scaleToZero:
+                    description: |-
+                      ScaleToZero scales the Deployments and StatefulSets that own the selected
+                      agent pods to zero while frozen, and restores their replicas on unfreeze.
+                      Pods with no such owner stay running, isolated.
+                    type: boolean
+                type: object
             required:
             - agentSelector
             type: object
@@ -471,6 +482,33 @@ spec:
                 - Frozen
                 - Error
                 type: string
+              scaledDown:
+                description: |-
+                  ScaledDown lists the workloads the kill switch scaled to zero, to be
+                  restored on unfreeze.
+                items:
+                  description: ScaledWorkload is a workload the kill switch scaled
+                    to zero.
+                  properties:
+                    kind:
+                      description: Kind is Deployment or StatefulSet.
+                      enum:
+                      - Deployment
+                      - StatefulSet
+                      type: string
+                    name:
+                      type: string
+                    replicas:
+                      description: Replicas to restore on unfreeze.
+                      format: int32
+                      type: integer
+                  required:
+                  - kind
+                  - name
+                  - replicas
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               usage:
                 description: Usage is today's model token usage, written by the Leash
                   gateway.

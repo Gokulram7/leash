@@ -277,21 +277,20 @@ func TestAgentRunAgainstAPIServer(t *testing.T) {
 			LastDenial: &leashv1alpha1.Denial{Time: now, Kind: "mcp", Target: "github/delete_repo", Reason: "denied"},
 		},
 	}
-	if err := store.Save(ctx, run); err != nil {
-		t.Fatalf("save: %v", err)
+	if err := store.Add(ctx, run); err != nil {
+		t.Fatalf("add: %v", err)
 	}
-	// A second save patches status again (the run already exists).
-	run.Status.ModelCalls = 3
-	run.Status.LastDenial = nil
-	if err := store.Save(ctx, run); err != nil {
-		t.Fatalf("second save: %v", err)
+	// A second add patches status again (the run already exists).
+	run.Status = leashv1alpha1.AgentRunStatus{ModelCalls: 1}
+	if err := store.Add(ctx, run); err != nil {
+		t.Fatalf("second add: %v", err)
 	}
 	got := &leashv1alpha1.AgentRun{}
 	if err := k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: "agent-0"}, got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Status.Phase != leashv1alpha1.RunRunning || got.Status.ModelCalls != 3 || got.Status.Tokens.Total != 15 ||
-		len(got.Status.Models) != 1 || len(got.Status.Tools) != 1 || got.Status.LastDenial != nil {
+		len(got.Status.Models) != 1 || len(got.Status.Tools) != 1 || got.Status.LastDenial == nil {
 		t.Fatalf("status = %+v", got.Status)
 	}
 

@@ -88,23 +88,29 @@ func TestIndexPodIPsSkipsHostNetwork(t *testing.T) {
 	}
 }
 
-func TestStatusStorePatchesUsage(t *testing.T) {
+func TestStatusStoreAddsUsage(t *testing.T) {
 	ctx := context.Background()
+	limit := int64(1000)
 	policy := testPolicy(func(p *leashv1alpha1.AgentPolicy) {
 		p.Status.Phase = leashv1alpha1.PhaseEnforced
 		p.Status.Usage = &leashv1alpha1.TokenUsage{Day: "2026-11-27", TotalTokens: 999, Exhausted: true}
 	})
 	c := newKubeClient(t, policy)
 	s := &StatusStore{Client: c}
-
 	key := types.NamespacedName{Namespace: "agents", Name: "claude"}
-	if err := s.Save(ctx, key, leashv1alpha1.TokenUsage{Day: "2026-11-28"}); err != nil {
+	get := func() *leashv1alpha1.AgentPolicy {
+		got := &leashv1alpha1.AgentPolicy{}
+		if err := c.Get(ctx, key, got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// A new day replaces yesterday's numbers, zero values included.
+	if _, err := s.Add(ctx, key, leashv1alpha1.TokenUsage{Day: "2026-11-28"}, &limit); err != nil {
 		t.Fatal(err)
 	}
-	got := &leashv1alpha1.AgentPolicy{}
-	if err := c.Get(ctx, key, got); err != nil {
-		t.Fatal(err)
-	}
+	got := get()
 	if u := got.Status.Usage; u == nil || u.Day != "2026-11-28" || u.TotalTokens != 0 || u.Exhausted {
 		t.Fatalf("usage = %+v: zero values must overwrite", got.Status.Usage)
 	}
@@ -112,10 +118,53 @@ func TestStatusStorePatchesUsage(t *testing.T) {
 		t.Fatal("other status fields must be left alone")
 	}
 
-	// A deleted policy is not an error.
-	if err := s.Save(ctx, types.NamespacedName{Namespace: "agents", Name: "gone"}, leashv1alpha1.TokenUsage{}); err != nil {
-		t.Fatalf("Save on missing policy: %v", err)
+	// The same day adds.
+	for _, n := range []int64{600, 450} {
+		if _, err := s.Add(ctx, key, leashv1alpha1.TokenUsage{Day: "2026-11-28", InputTokens: n, TotalTokens: n}, &limit); err != nil {
+			t.Fatal(err)
+		}
 	}
+	if u := get().Status.Usage; u.TotalTokens != 1050 || !u.Exhausted {
+		t.Fatalf("usage = %+v", u)
+	}
+
+	// A write based on a stale read conflicts and is retried, so no count is lost.
+	stale := get()
+	other := get()
+	other.Status.Usage.InputTokens += 5
+	other.Status.Usage.TotalTokens += 5
+	if err := c.Status().Update(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	s.Reader = &staleOnce{Reader: c, obj: stale}
+	stored, err := s.Add(ctx, key, leashv1alpha1.TokenUsage{Day: "2026-11-28", InputTokens: 10, TotalTokens: 10}, &limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.TotalTokens != 1065 || get().Status.Usage.TotalTokens != 1065 {
+		t.Fatalf("stored %d, status %d, want 1065", stored.TotalTokens, get().Status.Usage.TotalTokens)
+	}
+
+	// A deleted policy is not an error.
+	if _, err := s.Add(ctx, types.NamespacedName{Namespace: "agents", Name: "gone"}, leashv1alpha1.TokenUsage{Day: "2026-11-28"}, nil); err != nil {
+		t.Fatalf("Add on missing policy: %v", err)
+	}
+}
+
+// staleOnce returns a saved copy on the first read, then reads for real.
+type staleOnce struct {
+	client.Reader
+	obj  *leashv1alpha1.AgentPolicy
+	used bool
+}
+
+func (s *staleOnce) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if !s.used {
+		s.used = true
+		s.obj.DeepCopyInto(obj.(*leashv1alpha1.AgentPolicy))
+		return nil
+	}
+	return s.Reader.Get(ctx, key, obj, opts...)
 }
 
 type recordingNotifier struct{ texts []string }
@@ -201,53 +250,42 @@ func TestKubeRunStore(t *testing.T) {
 	c := newKubeClient(t, stale)
 	store := &KubeRunStore{Client: c}
 	key := types.NamespacedName{Namespace: "agents", Name: "claude-0"}
+	now := metav1.NewTime(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
+	delta := func(calls int64) *leashv1alpha1.AgentRun {
+		return &leashv1alpha1.AgentRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "claude-0", Namespace: "agents"},
+			Spec:       leashv1alpha1.AgentRunSpec{Policy: "claude", Pod: "claude-0", PodUID: "new"},
+			Status: leashv1alpha1.AgentRunStatus{StartedAt: &now, LastActivity: &now, ModelCalls: calls,
+				Tokens: leashv1alpha1.TokenCounts{Input: 10, Output: 5, Total: 15}},
+		}
+	}
+	get := func() *leashv1alpha1.AgentRun {
+		got := &leashv1alpha1.AgentRun{}
+		if err := c.Get(ctx, key, got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
 
 	// A run left by an earlier pod with the same name is replaced, not continued.
-	prev, err := store.Load(ctx, key, "new")
-	if err != nil || prev != nil {
-		t.Fatalf("Load = %+v, %v", prev, err)
-	}
-	if err := c.Get(ctx, key, &leashv1alpha1.AgentRun{}); err == nil {
-		t.Fatal("stale run should be deleted")
-	}
-
-	now := metav1.NewTime(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
-	run := &leashv1alpha1.AgentRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "claude-0", Namespace: "agents"},
-		Spec:       leashv1alpha1.AgentRunSpec{Policy: "claude", Pod: "claude-0", PodUID: "new"},
-		Status: leashv1alpha1.AgentRunStatus{StartedAt: &now, LastActivity: &now, ModelCalls: 2,
-			Tokens: leashv1alpha1.TokenCounts{Input: 10, Output: 5, Total: 15}},
-	}
-	if err := store.Save(ctx, run); err != nil {
+	if err := store.Add(ctx, delta(2)); err != nil {
 		t.Fatal(err)
 	}
-	got := &leashv1alpha1.AgentRun{}
-	if err := c.Get(ctx, key, got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status.Phase != leashv1alpha1.RunRunning || got.Status.ModelCalls != 2 || got.Status.Tokens.Total != 15 ||
-		got.Labels["leash.simplyzee.dev/policy"] != "claude" || got.Spec.PodUID != "new" {
-		t.Fatalf("saved run = %+v", got)
+	got := get()
+	if got.Spec.PodUID != "new" || got.Status.Phase != leashv1alpha1.RunRunning || got.Status.ModelCalls != 2 ||
+		got.Status.Tokens.Total != 15 || got.Labels["leash.simplyzee.dev/policy"] != "claude" {
+		t.Fatalf("run = %+v", got)
 	}
 
-	// Once the operator has completed it, the gateway must not set it back to Running.
+	// Adds accumulate; once the operator has completed the run it stays Completed.
 	got.Status.Phase = leashv1alpha1.RunCompleted
 	if err := c.Status().Update(ctx, got); err != nil {
 		t.Fatal(err)
 	}
-	run.Status.ModelCalls = 3
-	if err := store.Save(ctx, run); err != nil {
+	if err := store.Add(ctx, delta(3)); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Get(ctx, key, got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Status.Phase != leashv1alpha1.RunCompleted || got.Status.ModelCalls != 3 {
-		t.Fatalf("after second save: phase %s, modelCalls %d", got.Status.Phase, got.Status.ModelCalls)
-	}
-
-	prev, err = store.Load(ctx, key, "new")
-	if err != nil || prev == nil || prev.ModelCalls != 3 {
-		t.Fatalf("Load = %+v, %v", prev, err)
+	if got := get(); got.Status.Phase != leashv1alpha1.RunCompleted || got.Status.ModelCalls != 5 || got.Status.Tokens.Total != 30 {
+		t.Fatalf("after second add: %+v", got.Status)
 	}
 }

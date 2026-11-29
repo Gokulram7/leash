@@ -52,8 +52,14 @@ vault:
 # -- The Leash gateway: model allowlists, token budgets, MCP tool rules, approvals.
 gateway:
   enabled: true
-  # -- Keep at 1: token budgets are counted in memory.
-  replicas: 1
+  # -- Replicas share token budgets and AgentRuns through the API server.
+  replicas: 2
+  # -- PodDisruptionBudget, created when replicas > 1.
+  podDisruptionBudget:
+    maxUnavailable: 1
+  # -- Spread replicas across nodes (and zones, if you add a constraint).
+  # Defaults to a soft spread across nodes when empty.
+  topologySpreadConstraints: []
   port: 8080
   metricsPort: 9090
   usageFlushInterval: 15s

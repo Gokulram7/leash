@@ -20,7 +20,6 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -31,16 +30,6 @@ import (
 	"github.com/simplyzee/leash/internal/audit"
 	"github.com/simplyzee/leash/internal/gateway"
 )
-
-// uncachedClient reads from the API server and writes through the manager's client.
-type uncachedClient struct {
-	client.Client
-	reader client.Reader
-}
-
-func (c uncachedClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	return c.reader.Get(ctx, key, obj, opts...)
-}
 
 var (
 	scheme   = runtime.NewScheme()
@@ -100,7 +89,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	budget := gateway.NewBudget(&gateway.StatusStore{Client: mgr.GetClient()})
+	budget := gateway.NewBudget(&gateway.StatusStore{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()})
 	approver := &gateway.KubeApprover{
 		Client:       mgr.GetClient(),
 		PollInterval: approvalPoll,
@@ -111,9 +100,9 @@ func main() {
 		setupLog.Info("Slack approval notifications enabled")
 	}
 
-	// AgentRuns are written, never watched: use the uncached reader so the
-	// gateway does not cache every AgentRun in the cluster.
-	runs := gateway.NewRunRecorder(&gateway.KubeRunStore{Client: uncachedClient{Client: mgr.GetClient(), reader: mgr.GetAPIReader()}})
+	// AgentRuns are written, never watched: read them uncached so the gateway
+	// does not cache every AgentRun in the cluster.
+	runs := gateway.NewRunRecorder(&gateway.KubeRunStore{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()})
 	sinks := audit.Multi{runs}
 	if auditLog {
 		sinks = append(sinks, audit.NewWriter(os.Stdout, "gateway"))

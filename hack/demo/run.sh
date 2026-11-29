@@ -191,6 +191,8 @@ eventually 30 "the same Vault token works again" token_works
 pause
 
 title "10. The audit trail"
+gw_ready() { [[ $(kubectl -n leash-system get deploy leash-gateway -o jsonpath='{.status.readyReplicas}') -ge 2 ]]; }
+eventually 60 "two gateway replicas ready, sharing budgets and runs" gw_ready
 say "Every decision is on record: one AgentRun per agent pod, and a JSON audit line per call."
 POD=$(kubectl -n agents get pod -l app=claude-agent -o jsonpath='{.items[0].metadata.name}')
 run_field() { kubectl -n agents get agentrun "$POD" -o jsonpath="{.status.$1}" 2>/dev/null; }
@@ -198,12 +200,13 @@ run_recorded() { [[ $(run_field modelCalls) -ge 1 && $(run_field denied) -ge 3 &
 eventually 45 "AgentRun $POD counts model calls, tool calls, refusals and approvals" run_recorded
 show "kubectl -n agents get agentruns"
 kubectl -n agents get agentruns
-gateway_audit() { kubectl -n leash-system logs deploy/leash-gateway --tail=-1 | grep '"type":"leash.audit"' | grep -q '"tool":"delete_repo"'; }
+gateway_logs() { kubectl -n leash-system logs -l app.kubernetes.io/component=gateway --tail=-1 --max-log-requests=10; }
+gateway_audit() { gateway_logs | grep '"type":"leash.audit"' | grep -q '"tool":"delete_repo"'; }
 eventually 15 "gateway audit log records the refused delete_repo call" gateway_audit
 operator_audit() { kubectl -n leash-system logs deploy/leash-controller-manager --tail=-1 | grep '"type":"leash.audit"' | grep -q '"action":"policy.freeze"'; }
 eventually 15 "operator audit log records the freeze" operator_audit
-show "kubectl -n leash-system logs deploy/leash-gateway | grep leash.audit | tail -3"
-kubectl -n leash-system logs deploy/leash-gateway --tail=-1 | grep '"type":"leash.audit"' | tail -3
+show "kubectl -n leash-system logs -l app.kubernetes.io/component=gateway | grep leash.audit | tail -3"
+gateway_logs | grep '"type":"leash.audit"' | tail -3
 
 pause
 
@@ -224,6 +227,22 @@ if command -v go >/dev/null; then
   if kubectl leash unfreeze claude-agent -n agents; then pass "unfreeze waits for the operator to confirm"; else fail "kubectl leash unfreeze"; fi
   eventually 60 "model calls work again" allowed_model_ok
 fi
+
+pause
+
+title "12. Freeze harder: scale to zero"
+say "Optionally, the kill switch also stops the agents, and brings them back after."
+show "kubectl -n agents patch agentpolicy claude-agent --type merge -p '{\"spec\":{\"frozen\":true,\"onFreeze\":{\"scaleToZero\":true}}}'"
+kubectl -n agents patch agentpolicy claude-agent --type merge -p '{"spec":{"frozen":true,"onFreeze":{"scaleToZero":true}}}' >/dev/null
+scaled_down() { [[ $(kubectl -n agents get deploy claude-agent -o jsonpath='{.spec.replicas}') == 0 && \
+  $(kubectl -n agents get deploy claude-agent -o jsonpath='{.metadata.annotations.leash\.simplyzee\.dev/replicas-before-freeze}') == 1 ]]; }
+eventually 60 "Deployment claude-agent scaled to zero, replicas recorded" scaled_down
+run_completed() { [[ $(kubectl -n agents get agentrun "$POD" -o jsonpath='{.status.phase}') == Completed ]]; }
+eventually 60 "the stopped pod's AgentRun is Completed" run_completed
+kubectl -n agents patch agentpolicy claude-agent --type merge -p '{"spec":{"frozen":false}}' >/dev/null
+restored() { [[ $(kubectl -n agents get deploy claude-agent -o jsonpath='{.status.readyReplicas}') == 1 && \
+  -z $(kubectl -n agents get agentpolicy claude-agent -o jsonpath='{.status.scaledDown}') ]]; }
+eventually 120 "unfrozen: the agent is back with its replicas" restored
 
 printf '\n\033[1m%d passed, %d failed\033[0m\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]

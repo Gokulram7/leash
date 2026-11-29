@@ -49,7 +49,9 @@ spec:
 ```
 
 Anything not on the list is denied. Flip `frozen: true` and every byte of egress
-stops, DNS included.
+stops, DNS included. Add `onFreeze: {scaleToZero: true}` and the agents'
+Deployments and StatefulSets are scaled to zero as well, then given their
+replicas back on unfreeze.
 
 Leash works with any agent runtime that runs as pods (kagent, agent-sandbox
 `Sandbox`es, your own Deployments), because it selects agents by label.
@@ -232,6 +234,12 @@ latest `main`, then publishes the images, the GitHub release with
   the same agent pods can widen what Leash allows. Only the Cilium kill switch
   (`egressDeny`) overrides other policies.
 - **Empty selectors are rejected,** so a typo can't leash a whole namespace.
+- **Scale to zero vs. other controllers.** GitOps tools (Argo CD, Flux) may sync a
+  scaled-down agent back up; Leash scales it down again within 30s, and egress
+  stays cut meanwhile. Exclude `spec.replicas` from sync if that churn matters.
+  Pods without a Deployment or StatefulSet (Jobs, bare pods) keep running,
+  isolated. Deleting a frozen policy leaves its workloads at zero; the
+  `leash.simplyzee.dev/replicas-before-freeze` annotation says what they had.
 
 ## API
 
@@ -248,9 +256,11 @@ latest `main`, then publishes the images, the GitHub release with
 - [x] **M2:** `AgentIdentity`, scoped short-lived Vault tokens, Vault entity disabled when the agent is frozen
 - [ ] Revoke an agent's tokens when its pod exits; flag agent pods not running as their identity's ServiceAccount
 - [x] **M3:** Leash gateway: model allowlist, daily token budgets, provider key injection, MCP tool gating, human approval via `ToolApproval` and Slack
-- [ ] Interactive Slack approve/deny buttons; budgets shared across gateway replicas
+- [x] Gateway runs highly available: budgets and AgentRuns shared across replicas
+- [ ] Interactive Slack approve/deny buttons
 - [x] One-command kind demo that doubles as the e2e test; multi-arch release pipeline
 - [x] **M4:** `AgentRun` per agent pod, JSON audit trail for Loki, Grafana dashboard
 - [x] `kubectl leash` plugin: status, runs, approvals, approve/deny, freeze/unfreeze
-- [ ] Freeze also scales agents to zero and revokes leases
+- [x] Freeze can also scale agents to zero (`spec.onFreeze.scaleToZero`) and restore them
+- [ ] Revoke Vault leases on freeze
 - [ ] Admission check that warns when other policies widen an agent's egress

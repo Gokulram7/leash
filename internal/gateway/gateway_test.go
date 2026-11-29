@@ -37,14 +37,30 @@ type memStore struct {
 	saved map[types.NamespacedName]leashv1alpha1.TokenUsage
 }
 
-func (m *memStore) Save(_ context.Context, k types.NamespacedName, u leashv1alpha1.TokenUsage) error {
+func (m *memStore) Add(_ context.Context, k types.NamespacedName, delta leashv1alpha1.TokenUsage, limit *int64) (leashv1alpha1.TokenUsage, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.saved == nil {
 		m.saved = map[types.NamespacedName]leashv1alpha1.TokenUsage{}
 	}
+	var stored *leashv1alpha1.TokenUsage
+	if u, ok := m.saved[k]; ok {
+		stored = &u
+	}
+	u := MergeUsage(stored, delta, limit)
 	m.saved[k] = u
-	return nil
+	return u, nil
+}
+
+// policyFrom returns p with status.usage as the store has it, like a replica's cache would.
+func (m *memStore) policyFrom(p *leashv1alpha1.AgentPolicy) *leashv1alpha1.AgentPolicy {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p = p.DeepCopy()
+	if u, ok := m.saved[types.NamespacedName{Namespace: p.Namespace, Name: p.Name}]; ok {
+		p.Status.Usage = &u
+	}
+	return p
 }
 
 type fakeApprover struct {
@@ -505,15 +521,16 @@ func TestToolDecision(t *testing.T) {
 // ---- budget ----
 
 func TestBudgetDayRolloverAndPersistence(t *testing.T) {
-	store := &memStore{}
+	key := types.NamespacedName{Namespace: "agents", Name: "claude"}
+	store := &memStore{saved: map[types.NamespacedName]leashv1alpha1.TokenUsage{
+		key: {Day: "2026-11-28", InputTokens: 600, OutputTokens: 300, TotalTokens: 900},
+	}}
 	b := NewBudget(store)
 	day1 := time.Date(2026, 11, 28, 23, 59, 0, 0, time.UTC)
 	b.now = func() time.Time { return day1 }
 
 	// After a restart, today's count comes back from status.
-	p := testPolicy(func(p *leashv1alpha1.AgentPolicy) {
-		p.Status.Usage = &leashv1alpha1.TokenUsage{Day: "2026-11-28", InputTokens: 600, OutputTokens: 300, TotalTokens: 900}
-	})
+	p := store.policyFrom(testPolicy(nil))
 	if ok, used, limit := b.Check(p); !ok || used != 900 || limit != 1000 {
 		t.Fatalf("Check = %v %d %d", ok, used, limit)
 	}
@@ -524,9 +541,13 @@ func TestBudgetDayRolloverAndPersistence(t *testing.T) {
 	if err := b.Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	saved := store.saved[types.NamespacedName{Namespace: "agents", Name: "claude"}]
+	saved := store.saved[key]
 	if saved.TotalTokens != 1000 || !saved.Exhausted || saved.Day != "2026-11-28" {
 		t.Fatalf("saved = %+v", saved)
+	}
+	// Still exhausted from what this replica wrote, even before its cache catches up.
+	if ok, used, _ := b.Check(p); ok || used != 1000 {
+		t.Fatalf("after flush Check = %v %d", ok, used)
 	}
 
 	// Midnight UTC resets it.
@@ -537,8 +558,71 @@ func TestBudgetDayRolloverAndPersistence(t *testing.T) {
 	if err := b.Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if saved := store.saved[types.NamespacedName{Namespace: "agents", Name: "claude"}]; saved.Day != "2026-11-29" || saved.TotalTokens != 0 || saved.Exhausted {
+	if saved := store.saved[key]; saved.Day != "2026-11-29" || saved.TotalTokens != 0 || saved.Exhausted {
 		t.Fatalf("saved after rollover = %+v", saved)
+	}
+}
+
+func TestBudgetSharedAcrossReplicas(t *testing.T) {
+	key := types.NamespacedName{Namespace: "agents", Name: "claude"}
+	store := &memStore{}
+	a, b := NewBudget(store), NewBudget(store)
+	now := func() time.Time { return time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC) }
+	a.now, b.now = now, now
+	ctx := context.Background()
+
+	a.Add(store.policyFrom(testPolicy(nil)), 400, 200)
+	b.Add(store.policyFrom(testPolicy(nil)), 100, 100)
+	if err := a.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.saved[key]; got.TotalTokens != 800 || got.InputTokens != 500 {
+		t.Fatalf("replicas must add, not overwrite: %+v", got)
+	}
+
+	// Replica a sees b's tokens once its policy cache has them, and adds its own unflushed ones.
+	p := store.policyFrom(testPolicy(nil))
+	a.Add(p, 150, 0)
+	if ok, used, _ := a.Check(p); !ok || used != 950 {
+		t.Fatalf("a: Check = %v %d", ok, used)
+	}
+	b.Add(p, 60, 0)
+	if ok, used, _ := b.Check(p); !ok || used != 860 {
+		t.Fatalf("b: Check = %v %d", ok, used)
+	}
+	_ = a.Flush(ctx)
+	_ = b.Flush(ctx)
+	if got := store.saved[key]; got.TotalTokens != 1010 || !got.Exhausted {
+		t.Fatalf("total = %+v", got)
+	}
+	// A stale cache never lowers what a replica knows (950, from its own write).
+	if ok, used, _ := a.Check(testPolicy(nil)); !ok || used != 950 {
+		t.Fatalf("stale policy: Check = %v %d", ok, used)
+	}
+}
+
+func TestMergeUsage(t *testing.T) {
+	limit := int64(100)
+	d := func(day string, in int64) leashv1alpha1.TokenUsage {
+		return leashv1alpha1.TokenUsage{Day: day, InputTokens: in, TotalTokens: in}
+	}
+	if u := MergeUsage(nil, d("2026-11-28", 50), &limit); u.TotalTokens != 50 || u.Exhausted {
+		t.Fatalf("nil: %+v", u)
+	}
+	old := d("2026-11-27", 99)
+	if u := MergeUsage(&old, d("2026-11-28", 10), &limit); u.Day != "2026-11-28" || u.TotalTokens != 10 {
+		t.Fatalf("older day replaced: %+v", u)
+	}
+	cur := d("2026-11-29", 5)
+	if u := MergeUsage(&cur, d("2026-11-28", 10), &limit); u != cur {
+		t.Fatalf("late delta for yesterday must not touch today: %+v", u)
+	}
+	same := d("2026-11-28", 95)
+	if u := MergeUsage(&same, d("2026-11-28", 10), &limit); u.TotalTokens != 105 || !u.Exhausted {
+		t.Fatalf("same day adds: %+v", u)
 	}
 }
 
