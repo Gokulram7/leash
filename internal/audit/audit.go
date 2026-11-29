@@ -25,6 +25,10 @@ const (
 	ActionMCPAccess  = "mcp.access"  // any other request to an MCP server
 	ActionFreeze     = "policy.freeze"
 	ActionUnfreeze   = "policy.unfreeze"
+	// ActionScaleToZero and ActionRestore: the kill switch scaled the agents'
+	// workloads to zero, and gave their replicas back.
+	ActionScaleToZero = "policy.scale_to_zero"
+	ActionRestore     = "policy.restore"
 )
 
 // Decisions.
