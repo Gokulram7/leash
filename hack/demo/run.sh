@@ -265,5 +265,32 @@ restored() { [[ $(kubectl -n agents get deploy claude-agent -o jsonpath='{.statu
   -z $(kubectl -n agents get agentpolicy claude-agent -o jsonpath='{.status.scaledDown}') ]]; }
 eventually 120 "unfrozen: the agent is back with its replicas" restored
 
+pause
+
+title "13. Leaks are flagged"
+say "Network policies add up. Someone adds one that lets the agent go anywhere:"
+show "kubectl -n agents apply -f allow-all-egress.yaml"
+kubectl -n agents apply -f - >/dev/null <<'EOF2'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-all-egress
+spec:
+  podSelector:
+    matchLabels:
+      app: claude-agent
+  policyTypes: [Egress]
+  egress:
+  - {}
+EOF2
+widened() { [[ $(kubectl -n agents get agentpolicy claude-agent -o jsonpath='{.status.conditions[?(@.type=="EgressWidened")].status}') == True ]]; }
+eventually 60 "AgentPolicy reports EgressWidened, naming the NetworkPolicy" widened
+kubectl -n agents get agentpolicy claude-agent -o jsonpath='{.status.conditions[?(@.type=="EgressWidened")].message}'; echo
+kubectl -n agents delete networkpolicy allow-all-egress >/dev/null
+not_widened() { [[ $(kubectl -n agents get agentpolicy claude-agent -o jsonpath='{.status.conditions[?(@.type=="EgressWidened")].status}') == False ]]; }
+eventually 60 "and clears it once the policy is gone" not_widened
+guarded() { [[ $(kubectl -n agents get agentidentity claude-agent -o jsonpath='{.status.conditions[?(@.type=="UnguardedPods")].status}') == False ]]; }
+eventually 30 "AgentIdentity: every pod using its ServiceAccount is guarded" guarded
+
 printf '\n\033[1m%d passed, %d failed\033[0m\n' "$PASSED" "$FAILED"
 [[ $FAILED -eq 0 ]]

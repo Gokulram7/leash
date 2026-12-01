@@ -83,6 +83,9 @@ type AgentIdentityReconciler struct {
 	Recorder record.EventRecorder
 	// Audit receives lease revocations; nothing is recorded if nil.
 	Audit audit.Sink
+	// APIReader lists pods uncached to check which run as the identity's
+	// ServiceAccount. Defaults to Client.
+	APIReader client.Reader
 	// Vault is nil when Leash runs without Vault; identities that ask for Vault
 	// then report VaultNotConfigured.
 	Vault VaultClient
@@ -284,7 +287,8 @@ func (r *AgentIdentityReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
-	return ctrl.Result{}, r.updateIdentityStatus(ctx, id, original)
+	r.checkIdentityPods(ctx, id, original)
+	return ctrl.Result{RequeueAfter: overlapRecheck}, r.updateIdentityStatus(ctx, id, original)
 }
 
 // revokeLeases revokes the spec.vault.revokeOnFreeze leases once per freeze,

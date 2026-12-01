@@ -224,6 +224,9 @@ func (env *Env) notes(p *leashv1alpha1.AgentPolicy) string {
 	if c := meta.FindStatusCondition(p.Status.Conditions, leashv1alpha1.ConditionDegraded); c != nil && c.Status == "True" {
 		out = append(out, "degraded: "+c.Message)
 	}
+	if c := meta.FindStatusCondition(p.Status.Conditions, leashv1alpha1.ConditionEgressWidened); c != nil && c.Status == "True" {
+		out = append(out, "widened: "+c.Message)
+	}
 	if c := meta.FindStatusCondition(p.Status.Conditions, leashv1alpha1.ConditionReady); c != nil && c.Status == "False" {
 		out = append(out, c.Message)
 	}

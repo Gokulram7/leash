@@ -137,8 +137,8 @@ func TestFreezeWithoutScaleToZeroLeavesWorkloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.RequeueAfter != 0 {
-		t.Fatal("no recheck needed")
+	if res.RequeueAfter != overlapRecheck {
+		t.Fatalf("only the routine recheck, got %v", res.RequeueAfter)
 	}
 	if n, _ := replicas(t, c, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "claude", Namespace: "agents"}}); n != 3 {
 		t.Fatalf("replicas = %d", n)

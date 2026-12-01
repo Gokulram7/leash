@@ -158,11 +158,12 @@ func main() {
 	}
 
 	if err := (&controller.AgentIdentityReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("leash"),
-		Vault:    vaultClient,
-		Audit:    auditSink,
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorderFor("leash"),
+		Vault:     vaultClient,
+		Audit:     auditSink,
+		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(ctx, mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "AgentIdentity")
 		os.Exit(1)
