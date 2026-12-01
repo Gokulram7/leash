@@ -222,7 +222,12 @@ make deploy IMG=ghcr.io/simplyzee/leash:dev
 
 Actions → **release** → **Run workflow**, version `v0.1.0`. The run tags the
 latest `main`, then publishes the images, the GitHub release with
-`install.yaml`, and the Helm chart. Pushing a `v*` tag yourself does the same.
+`install.yaml`, the `kubectl-leash` binaries and their Krew manifest, and the
+Helm chart. Pushing a `v*` tag yourself does the same.
+
+Then, for Krew, open a PR to
+[kubernetes-sigs/krew-index](https://github.com/kubernetes-sigs/krew-index)
+replacing `plugins/leash.yaml` with the release's `kubectl-leash_<version>_krew.yaml`.
 
 ## Gotchas
 

@@ -1,0 +1,55 @@
+# Krew plugin manifest template. On every release, krew-release-bot fills in the
+# version, URLs and checksums and opens a PR to kubernetes-sigs/krew-index.
+apiVersion: krew.googlecontainertools.github.com/v1alpha2
+kind: Plugin
+metadata:
+  name: leash
+spec:
+  version: {{ .TagName }}
+  homepage: https://github.com/simplyzee/leash
+  shortDescription: Guardrails for AI agents running in Kubernetes
+  description: |
+    Works with the Leash operator, which puts guardrails on AI agents running
+    in Kubernetes: egress allowlists, token budgets, approval for risky MCP
+    tool calls, scoped Vault credentials and a kill switch.
+
+    This plugin is the day-to-day interface:
+      kubectl leash status       Policies, today's tokens, running agents, pending approvals
+      kubectl leash runs         What each agent pod did
+      kubectl leash approvals    Tool calls waiting for a human
+      kubectl leash approve NAME / deny NAME
+      kubectl leash freeze POLICY / unfreeze POLICY
+  caveats: |
+    This plugin needs the Leash operator installed in the cluster:
+      https://github.com/simplyzee/leash#install
+  platforms:
+  - selector:
+      matchLabels:
+        os: linux
+        arch: amd64
+    {{ addURIAndSha "https://github.com/simplyzee/leash/releases/download/{{ .TagName }}/kubectl-leash_{{ .TagName }}_linux_amd64.tar.gz" .TagName }}
+    bin: kubectl-leash
+  - selector:
+      matchLabels:
+        os: linux
+        arch: arm64
+    {{ addURIAndSha "https://github.com/simplyzee/leash/releases/download/{{ .TagName }}/kubectl-leash_{{ .TagName }}_linux_arm64.tar.gz" .TagName }}
+    bin: kubectl-leash
+  - selector:
+      matchLabels:
+        os: darwin
+        arch: amd64
+    {{ addURIAndSha "https://github.com/simplyzee/leash/releases/download/{{ .TagName }}/kubectl-leash_{{ .TagName }}_darwin_amd64.tar.gz" .TagName }}
+    bin: kubectl-leash
+  - selector:
+      matchLabels:
+        os: darwin
+        arch: arm64
+    {{ addURIAndSha "https://github.com/simplyzee/leash/releases/download/{{ .TagName }}/kubectl-leash_{{ .TagName }}_darwin_arm64.tar.gz" .TagName }}
+    bin: kubectl-leash
+  - selector:
+      matchLabels:
+        os: windows
+        arch: amd64
+    {{ addURIAndSha "https://github.com/simplyzee/leash/releases/download/{{ .TagName }}/kubectl-leash_{{ .TagName }}_windows_amd64.tar.gz" .TagName }}
+    bin: kubectl-leash.exe

@@ -165,6 +165,8 @@ jobs:
             tar -czf "dist/kubectl-leash_${TAG}_${os}_${arch}.tar.gz" -C "$dir" "$name" LICENSE
           done
           (cd dist && sha256sum kubectl-leash_*.tar.gz > kubectl-leash_${TAG}_checksums.txt)
+          # Krew manifest for this release, ready to PR to kubernetes-sigs/krew-index.
+          python3 hack/krew/render.py "$TAG" "dist/kubectl-leash_${TAG}_checksums.txt" > "dist/kubectl-leash_${TAG}_krew.yaml"
           ls -l dist
 
       - name: Create GitHub release

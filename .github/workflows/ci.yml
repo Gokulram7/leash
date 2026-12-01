@@ -126,3 +126,23 @@ jobs:
 
       - name: Integration tests
         run: go test -tags integration -count=1 -v ./internal/vault/...
+
+  krew:
+    # The Krew manifest submitted to krew-index installs and runs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Install krew and its manifest validator
+        run: |
+          go install sigs.k8s.io/krew/cmd/krew@v0.4.4
+          go install sigs.k8s.io/krew/cmd/validate-krew-manifest@v0.4.4
+      - name: Validate and install
+        run: |
+          set -euo pipefail
+          validate-krew-manifest -manifest hack/krew/leash.yaml
+          export KREW_ROOT=$(mktemp -d) PATH="$KREW_ROOT/bin:$PATH"
+          krew install --manifest=hack/krew/leash.yaml
+          kubectl-leash version | tee /dev/stderr | grep -q "$(yq -r .spec.version hack/krew/leash.yaml)"

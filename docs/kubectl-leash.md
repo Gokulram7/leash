@@ -5,6 +5,18 @@ one now, and answer a held tool call.
 
 ## Install
 
+With [Krew](https://krew.sigs.k8s.io) (once it's in the Krew index):
+
+```sh
+kubectl krew install leash
+```
+
+Until then, install straight from the manifest in this repo:
+
+```sh
+kubectl krew install --manifest-url=https://raw.githubusercontent.com/simplyzee/leash/main/hack/krew/leash.yaml
+```
+
 From a release (Linux, macOS, Windows; amd64 and arm64):
 
 ```sh
