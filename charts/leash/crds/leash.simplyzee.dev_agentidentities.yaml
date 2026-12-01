@@ -94,6 +94,27 @@ spec:
                       the agents log in with.
                     pattern: ^[A-Za-z0-9_\-.]+(/[A-Za-z0-9_\-.]+)*$
                     type: string
+                  revokeOnFreeze:
+                    description: |-
+                      RevokeOnFreeze lists lease prefixes to revoke when the kill switch is
+                      engaged, for example database/creds/claude-agent. Disabling the entity
+                      already rejects the agents' Vault tokens; this also invalidates dynamic
+                      credentials (database passwords, cloud keys) they were issued, which
+                      would otherwise stay valid until their TTL. Revocation hits every lease
+                      under the prefix, so use roles dedicated to this agent. Each prefix must
+                      be one of secretPaths or under one, and the operator's Vault token needs
+                      update and sudo on sys/leases/revoke-prefix/<prefix>.
+                    items:
+                      pattern: ^[A-Za-z0-9_\-.]+(/[A-Za-z0-9_\-.]+)+$
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
+                    x-kubernetes-validations:
+                    - message: sys/, auth/, identity/ and cubbyhole/ prefixes are
+                        not allowed
+                      rule: self.all(p, !p.startsWith('sys/') && !p.startsWith('auth/')
+                        && !p.startsWith('identity/') && !p.startsWith('cubbyhole/'))
                   secretPaths:
                     description: |-
                       SecretPaths the agents may read, for example
@@ -123,6 +144,12 @@ spec:
                 required:
                 - secretPaths
                 type: object
+                x-kubernetes-validations:
+                - message: each revokeOnFreeze prefix must be one of secretPaths or
+                    under one
+                  rule: '!has(self.revokeOnFreeze) || self.revokeOnFreeze.all(l, self.secretPaths.exists(p,
+                    l == p || l.startsWith(p + ''/'') || (p.endsWith(''*'') && !p.contains(''+'')
+                    && l.startsWith(p.substring(0, p.size() - 1)))))'
             required:
             - serviceAccountName
             type: object
@@ -191,6 +218,12 @@ spec:
               frozenAt:
                 description: FrozenAt is when the linked AgentPolicy's kill switch
                   last disabled this identity.
+                format: date-time
+                type: string
+              leasesRevokedAt:
+                description: |-
+                  LeasesRevokedAt is when the spec.vault.revokeOnFreeze leases were revoked
+                  for the current freeze. Cleared on unfreeze.
                 format: date-time
                 type: string
               observedGeneration:
