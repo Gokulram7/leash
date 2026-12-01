@@ -10,6 +10,8 @@ vault:
 gateway:
   usageFlushInterval: 2s
   approvalPollInterval: 1s
+  slack:
+    interactive: true
   config:
     providers:
       anthropic:
@@ -23,3 +25,5 @@ gateway:
   credentials:
     values:
       ANTHROPIC_API_KEY: sk-demo-gateway-only
+      # Signs the demo's simulated Slack button click (section 5).
+      SLACK_SIGNING_SECRET: demo-signing-secret

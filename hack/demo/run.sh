@@ -133,9 +133,30 @@ if eventually 60 "ToolApproval created for merge_pull_request" approval_pending;
   show "kubectl -n agents get toolapprovals"
   kubectl -n agents get toolapprovals
   pause
-  TAP=$(kubectl -n agents get toolapprovals -o name | head -1)
-  show "kubectl -n agents patch $TAP --type merge -p '{\"spec\":{\"decision\":\"Approved\"}}'"
-  kubectl -n agents patch "$TAP" --type merge -p '{"spec":{"decision":"Approved","reason":"demo"}}' >/dev/null
+  TAP=$(kubectl -n agents get toolapprovals -o jsonpath='{.items[0].metadata.name}')
+  say "Someone presses Approve in Slack. (Simulated: a click signed with the Slack app's signing secret.)"
+  kubectl -n leash-system port-forward deploy/leash-gateway 18082:8082 >/dev/null 2>&1 &
+  PF_PID=$!
+  sleep 3
+  read -r SLACK_TS SLACK_SIG SLACK_BODY < <(python3 - "agents/$TAP" <<'PY'
+import hashlib, hmac, json, sys, time, urllib.parse
+payload = {"type": "block_actions", "user": {"id": "U0DEMO", "username": "demo"},
+           "response_url": "https://hooks.slack.com/actions/demo",
+           "actions": [{"action_id": "leash_approve", "value": sys.argv[1]}]}
+body = urllib.parse.urlencode({"payload": json.dumps(payload)})
+ts = str(int(time.time()))
+sig = "v0=" + hmac.new(b"demo-signing-secret", f"v0:{ts}:{body}".encode(), hashlib.sha256).hexdigest()
+print(ts, sig, body)
+PY
+)
+  unsigned=$(curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary "$SLACK_BODY" \
+    -H "X-Slack-Request-Timestamp: $SLACK_TS" -H "X-Slack-Signature: v0=forged" http://127.0.0.1:18082/slack/interactions)
+  [[ $unsigned == 401 ]] && pass "a click without Slack's signature is refused" || fail "unsigned click: HTTP $unsigned"
+  curl -s -o /dev/null -X POST --data-binary "$SLACK_BODY" \
+    -H "X-Slack-Request-Timestamp: $SLACK_TS" -H "X-Slack-Signature: $SLACK_SIG" http://127.0.0.1:18082/slack/interactions
+  kill $PF_PID 2>/dev/null || true
+  approved_in_slack() { [[ $(kubectl -n agents get toolapproval "$TAP" -o jsonpath='{.spec.reason}') == *"@demo (U0DEMO) in Slack"* ]]; }
+  eventually 20 "the Slack click approved $TAP" approved_in_slack
 fi
 wait "$MERGE_PID"
 if grep -q 'mock: called merge_pull_request' "$TMP/merge.out" 2>/dev/null; then

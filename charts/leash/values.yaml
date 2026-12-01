@@ -73,7 +73,23 @@ gateway:
       openai:
         url: https://api.openai.com
     mcpServers: {}
-  # -- Provider keys and SLACK_WEBHOOK_URL, exposed to the gateway as environment.
+  # -- Slack approvals (docs/gateway.md). SLACK_WEBHOOK_URL in the credentials
+  # posts each request; SLACK_SIGNING_SECRET there as well, with interactive on,
+  # adds Approve and Deny buttons.
+  slack:
+    # -- Serve Slack's button clicks on their own port, Service and (optionally) Ingress.
+    interactive: false
+    port: 8082
+    # -- Slack user IDs (like U012AB3CD) allowed to decide. Empty: anyone in the channel.
+    approvers: []
+    # -- Expose /slack/interactions to Slack. Only this path is routed.
+    ingress:
+      enabled: false
+      className: ""
+      host: ""
+      annotations: {}
+      tls: []
+  # -- Provider keys, SLACK_WEBHOOK_URL and SLACK_SIGNING_SECRET, exposed to the gateway as environment.
   credentials:
     # -- Use an existing Secret (recommended).
     existingSecret: ""

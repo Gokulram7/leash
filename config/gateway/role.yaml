@@ -17,7 +17,8 @@ rules:
 # Ask humans to approve tool calls.
 - apiGroups: ["leash.simplyzee.dev"]
   resources: ["toolapprovals"]
-  verbs: ["create", "get", "list", "watch"]
+  # patch: decisions made with Slack's buttons.
+  verbs: ["create", "get", "list", "watch", "patch"]
 # Record what each agent did.
 - apiGroups: ["leash.simplyzee.dev"]
   resources: ["agentruns"]
