@@ -139,10 +139,13 @@ jobs:
         run: |
           go install sigs.k8s.io/krew/cmd/krew@v0.4.4
           go install sigs.k8s.io/krew/cmd/validate-krew-manifest@v0.4.4
+          # The validator runs `kubectl krew`, so krew must be a kubectl plugin.
+          ln -s "$(go env GOPATH)/bin/krew" "$(go env GOPATH)/bin/kubectl-krew"
       - name: Validate and install
         run: |
           set -euo pipefail
+          export KREW_ROOT=$(mktemp -d) PATH="$(go env GOPATH)/bin:$KREW_ROOT/bin:$PATH"
           validate-krew-manifest -manifest hack/krew/leash.yaml
-          export KREW_ROOT=$(mktemp -d) PATH="$KREW_ROOT/bin:$PATH"
-          krew install --manifest=hack/krew/leash.yaml
-          kubectl-leash version | tee /dev/stderr | grep -q "$(yq -r .spec.version hack/krew/leash.yaml)"
+          kubectl krew install --manifest=hack/krew/leash.yaml
+          kubectl leash version
+          kubectl leash version | grep -q "$(yq -r .spec.version hack/krew/leash.yaml)"
