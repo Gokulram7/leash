@@ -95,9 +95,9 @@ func npAllowsEgress(np *networkingv1.NetworkPolicy) bool {
 	return false
 }
 
-// ciliumSelector turns a Cilium endpointSelector into a label selector,
+// ciliumEndpointSelector turns a Cilium endpointSelector into a label selector,
 // dropping Cilium's k8s: and any: source prefixes.
-func ciliumSelector(raw map[string]interface{}) (labels.Selector, error) {
+func ciliumEndpointSelector(raw map[string]interface{}) (labels.Selector, error) {
 	ls := &metav1.LabelSelector{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, ls); err != nil {
 		return nil, err
@@ -162,7 +162,7 @@ func (r *AgentPolicyReconciler) wideningPolicies(ctx context.Context, p *leashv1
 			if !ok {
 				continue
 			}
-			sel, err := ciliumSelector(raw)
+			sel, err := ciliumEndpointSelector(raw)
 			if err == nil && selectsAny(sel, sets) {
 				found = append(found, "CiliumNetworkPolicy/"+cnp.GetName())
 			}
