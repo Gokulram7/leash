@@ -9,6 +9,11 @@ name: release
 # and the Helm chart at
 # oci://ghcr.io/simplyzee/charts/leash.
 #
+# Every image and chart is signed with cosign (keyless, through GitHub's OIDC
+# token), and releases carry build provenance for the image, chart, binaries
+# and install.yaml, plus an SPDX SBOM of the image. docs/verify.md shows how
+# to check them.
+#
 # Tags pushed with the workflow's own token don't start other workflows, so a
 # manual run does the whole release itself rather than relying on the tag push.
 on:
@@ -87,6 +92,13 @@ jobs:
   image:
     needs: prepare
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write       # keyless signing and provenance
+      attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -117,7 +129,8 @@ jobs:
             org.opencontainers.image.description=Guardrails for AI agents on Kubernetes
             org.opencontainers.image.version=${{ needs.prepare.outputs.version || 'main' }}
 
-      - uses: docker/build-push-action@v6
+      - id: build
+        uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -127,10 +140,30 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - uses: sigstore/cosign-installer@v4
+
+      - name: Sign the image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE"
+
+      - name: Attest build provenance
+        if: needs.prepare.outputs.release == 'true'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
   github-release:
     if: needs.prepare.outputs.release == 'true'
     needs: [prepare, image]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+      id-token: write
+      attestations: write
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -169,15 +202,38 @@ jobs:
           python3 hack/krew/render.py "$TAG" "dist/kubectl-leash_${TAG}_checksums.txt" > "dist/kubectl-leash_${TAG}_krew.yaml"
           ls -l dist
 
+      - name: SBOM of the image
+        uses: anchore/sbom-action@v0
+        with:
+          image: ghcr.io/${{ github.repository }}@${{ needs.image.outputs.digest }}
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
+          format: spdx-json
+          output-file: dist/leash_${{ env.TAG }}_image.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            install.yaml
+            dist/kubectl-leash_*.tar.gz
+
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" install.yaml dist/kubectl-leash_* --verify-tag --generate-notes --title "Leash $TAG"
+        run: gh release create "$TAG" install.yaml dist/kubectl-leash_* dist/leash_*_image.spdx.json --verify-tag --generate-notes --title "Leash $TAG"
 
   chart:
     if: needs.prepare.outputs.release == 'true'
     needs: [prepare, github-release]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -188,11 +244,38 @@ jobs:
 
       - uses: azure/setup-helm@v4
 
-      - name: Package and push the chart
+      - uses: sigstore/cosign-installer@v4
+
+      - id: push
+        name: Package and push the chart
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           helm package charts/leash --version "$VERSION" --app-version "$VERSION" -d dist
           echo "$GH_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          helm push "dist/leash-${VERSION}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
+          helm push "dist/leash-${VERSION}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts" 2>&1 | tee push.log
+          digest=$(grep -oE 'sha256:[0-9a-f]{64}' push.log | tail -1)
+          [ -n "$digest" ] || { echo "::error::helm push printed no digest"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           gh release upload "$TAG" "dist/leash-${VERSION}.tgz"
+
+      - name: Sign the chart
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHART: ghcr.io/${{ github.repository_owner }}/charts/leash@${{ steps.push.outputs.digest }}
+        run: |
+          echo "$GH_TOKEN" | cosign login ghcr.io -u "${{ github.actor }}" --password-stdin
+          cosign sign --yes "$CHART"
+
+      - name: Attest build provenance (chart file)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/leash-${{ env.VERSION }}.tgz
+
+      - name: Attest build provenance (OCI chart)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/charts/leash
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

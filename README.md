@@ -236,7 +236,9 @@ cd site && npm ci && npm run dev    # http://localhost:4321
 Actions → **release** → **Run workflow**, version `v0.1.0`. The run tags the
 latest `main`, then publishes the images, the GitHub release with
 `install.yaml`, the `kubectl-leash` binaries and their Krew manifest, and the
-Helm chart. Pushing a `v*` tag yourself does the same.
+Helm chart. Pushing a `v*` tag yourself does the same. Images and charts are
+signed with cosign, and the release carries build provenance and an image SBOM
+([Verify a release](docs/verify.md)).
 
 Then, for Krew, open a PR to
 [kubernetes-sigs/krew-index](https://github.com/kubernetes-sigs/krew-index)
