@@ -262,5 +262,5 @@ latest `main`, then publishes the images, the GitHub release with
 - [x] **M4:** `AgentRun` per agent pod, JSON audit trail for Loki, Grafana dashboard
 - [x] `kubectl leash` plugin: status, runs, approvals, approve/deny, freeze/unfreeze
 - [x] Freeze can also scale agents to zero (`spec.onFreeze.scaleToZero`) and restore them
-- [ ] Revoke Vault leases on freeze
+- [x] Freeze can revoke the agents' dynamic Vault credentials (`spec.vault.revokeOnFreeze`)
 - [ ] Admission check that warns when other policies widen an agent's egress

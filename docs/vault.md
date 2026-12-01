@@ -58,7 +58,8 @@ vault write auth/kubernetes/role/leash \
 If your agents use a different auth mount, change `auth/kubernetes/` above to match.
 
 > **Trust boundary.** Leash can grant agents read access to any path except
-> `sys/`, `auth/` and `identity/`, and can disable any entity. Treat whoever can
+> `sys/`, `auth/` and `identity/`, and can disable any entity. With
+> `revokeOnFreeze`, it can also revoke leases under the prefixes you grant it. Treat whoever can
 > create `AgentIdentity` objects, and Leash itself, as Vault administrators for
 > those paths. Restrict `AgentIdentity` creation with RBAC.
 
@@ -130,6 +131,39 @@ kubectl -n agents patch agp claude-agent --type merge -p '{"spec":{"frozen":true
 
 The `AgentPolicy` denies all egress, and every `AgentIdentity` that references it
 disables its Vault entity. Both report `Frozen`. Unfreeze to restore both.
+
+### Revoking dynamic credentials
+
+A disabled entity stops the agents' Vault tokens at once. But dynamic
+credentials the agents were already issued (a database password from
+`database/creds/...`, cloud keys from `aws/creds/...`) live outside Vault and
+stay valid until their lease expires. To kill those too, list their lease
+prefixes:
+
+```yaml
+spec:
+  vault:
+    secretPaths:
+    - database/creds/claude-agent
+    revokeOnFreeze:
+    - database/creds/claude-agent
+```
+
+On freeze, Leash revokes every lease under each prefix (once per freeze;
+`status.leasesRevokedAt` says when), and Vault deletes the database user or cloud
+key behind each one. Until revocation succeeds the identity reports
+`Ready=False` with reason `RevokeFailed`, and Leash retries.
+
+- **Use roles dedicated to the agent.** Revocation hits every lease under the
+  prefix, whoever holds it.
+- **Each prefix must be one of `secretPaths` or under one,** so an identity can
+  only revoke credentials its own agents can read.
+- **Leash needs extra Vault rights,** and `sudo` is involved, so grant only the
+  prefixes you use:
+
+  ```hcl
+  path "sys/leases/revoke-prefix/database/creds/claude-agent" { capabilities = ["update", "sudo"] }
+  ```
 
 ## Notes
 

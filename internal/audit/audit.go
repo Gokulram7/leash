@@ -29,6 +29,8 @@ const (
 	// workloads to zero, and gave their replicas back.
 	ActionScaleToZero = "policy.scale_to_zero"
 	ActionRestore     = "policy.restore"
+	// ActionRevokeLeases: the kill switch revoked an identity\'s Vault leases.
+	ActionRevokeLeases = "identity.revoke_leases"
 )
 
 // Decisions.

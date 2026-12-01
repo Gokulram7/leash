@@ -162,6 +162,7 @@ func main() {
 		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorderFor("leash"),
 		Vault:    vaultClient,
+		Audit:    auditSink,
 	}).SetupWithManager(ctx, mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "AgentIdentity")
 		os.Exit(1)
