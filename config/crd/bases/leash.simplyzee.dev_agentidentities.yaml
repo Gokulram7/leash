@@ -102,9 +102,11 @@ spec:
                       credentials (database passwords, cloud keys) they were issued, which
                       would otherwise stay valid until their TTL. Revocation hits every lease
                       under the prefix, so use roles dedicated to this agent. Each prefix must
-                      be one of secretPaths or under one, and the operator's Vault token needs
+                      be one of secretPaths or under one (checked by the operator, which reports
+                      InvalidIdentity otherwise), and the operator's Vault token needs
                       update and sudo on sys/leases/revoke-prefix/<prefix>.
                     items:
+                      maxLength: 256
                       pattern: ^[A-Za-z0-9_\-.]+(/[A-Za-z0-9_\-.]+)+$
                       type: string
                     maxItems: 16
@@ -144,12 +146,6 @@ spec:
                 required:
                 - secretPaths
                 type: object
-                x-kubernetes-validations:
-                - message: each revokeOnFreeze prefix must be one of secretPaths or
-                    under one
-                  rule: '!has(self.revokeOnFreeze) || self.revokeOnFreeze.all(l, self.secretPaths.exists(p,
-                    l == p || l.startsWith(p + ''/'') || (p.endsWith(''*'') && !p.contains(''+'')
-                    && l.startsWith(p.substring(0, p.size() - 1)))))'
             required:
             - serviceAccountName
             type: object
