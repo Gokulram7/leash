@@ -1,0 +1,55 @@
+# Security policy
+
+Leash sits between AI agents and everything they can reach, so a way around it
+is a security bug. Thank you for reporting one privately.
+
+## Reporting a vulnerability
+
+Please **don't open a public issue**. Report it through GitHub instead:
+
+**[Report a vulnerability](https://github.com/simplyzee/leash/security/advisories/new)**
+
+Include what you can of:
+
+- the Leash version, and whether the cluster uses Cilium or the NetworkPolicy fallback
+- what an agent (or anyone else) can do that it shouldn't
+- steps or manifests to reproduce it
+
+The discussion stays private until a fix is released. Then the advisory is
+published, with credit to you unless you'd rather not be named.
+
+## Supported versions
+
+Leash is pre-1.0. Fixes go into the latest minor release only, so upgrade to it
+to get them.
+
+| Version | Supported |
+|---|---|
+| Latest 0.x minor | Yes |
+| Older releases | No |
+
+## In scope
+
+Anything that gets an agent past its guardrails, for example:
+
+- egress to a destination its AgentPolicy doesn't allow, or any egress while frozen (on Cilium)
+- calling a model or MCP tool the policy denies, or skipping a required approval
+- spending past a budget by more than the documented flush window
+- the gateway attributing a call to the wrong pod or policy
+- deciding a ToolApproval without permission, or forging a Slack callback
+- reading Vault secrets outside an AgentIdentity's paths, or after a freeze
+- leaking provider keys or other gateway credentials to agents
+
+## Documented limits
+
+These are known and covered in the docs, so they aren't vulnerabilities by
+themselves:
+
+- The NetworkPolicy fallback can't enforce domain-name rules. The policy
+  reports `Degraded`, and those rules fail closed.
+- Other network policies that allow egress from the same pods widen what they
+  can reach. The policy reports `EgressWidened`.
+- Token budgets are soft: a call in flight finishes, and replicas share counts
+  every flush interval.
+- Anyone who can edit AgentPolicies, Secrets or the operator in the cluster can
+  change what Leash enforces. Protect those with RBAC.
