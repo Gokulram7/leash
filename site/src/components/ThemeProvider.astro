@@ -1,0 +1,23 @@
+{/*
+  Leash is bright by default. Starlight's theme picker reads localStorage
+  "starlight-theme": "light" or "dark", or "" for Auto, and with nothing stored
+  it follows the system. So a first visit stores "light", which the picker then
+  shows; a reader who picks Dark or Auto keeps that choice.
+*/}
+<script is:inline>
+	(() => {
+		const key = 'starlight-theme';
+		let stored = null;
+		try {
+			stored = localStorage.getItem(key);
+			if (stored === null) {
+				stored = 'light';
+				localStorage.setItem(key, stored);
+			}
+		} catch {
+			stored = 'light';
+		}
+		const system = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+		document.documentElement.dataset.theme = stored === 'light' || stored === 'dark' ? stored : system;
+	})();
+</script>

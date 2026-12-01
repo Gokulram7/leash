@@ -1,4 +1,7 @@
-# Audit trail
+---
+title: Audit trail and dashboards
+description: AgentRuns, the JSON audit log, shipping it to Loki, and the Grafana dashboard.
+---
 
 Leash records what agents do in two places:
 

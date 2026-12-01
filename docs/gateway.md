@@ -1,4 +1,7 @@
-# Leash gateway: models, token budgets and MCP tools
+---
+title: The gateway
+description: How the Leash gateway enforces models, token budgets and MCP tools, and how to configure providers, approvals and Slack.
+---
 
 The gateway is a proxy that agents send model API calls and MCP traffic through.
 It enforces the `models` and `mcp` sections of the agent's `AgentPolicy`:

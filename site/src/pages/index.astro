@@ -1,0 +1,615 @@
+---
+// The landing page. The docs are rendered by Starlight from the repo's docs/ folder.
+import '@fontsource-variable/inter';
+import '@fontsource-variable/bricolage-grotesque';
+import '@fontsource-variable/jetbrains-mono';
+import '../styles/landing.css';
+
+const repo = 'https://github.com/simplyzee/leash';
+const title = 'Leash: guardrails for AI agents in Kubernetes';
+const description =
+  'Leash is an open-source Kubernetes operator that decides where your AI agents can reach, what they can spend and which tools they can run. Risky calls wait for a human. One switch stops everything.';
+
+// The banner shows the latest release. The headline is written by hand for the
+// release it names; any newer release gets a plain "is out" line until it's updated.
+const highlight = { tag: 'v0.4.0', text: "Approve or deny agents' tool calls straight from Slack" };
+let latest = highlight.tag;
+try {
+  const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const res = await fetch('https://api.github.com/repos/simplyzee/leash/releases/latest', {
+    headers,
+    signal: AbortSignal.timeout(5000),
+  });
+  if (res.ok) latest = (await res.json()).tag_name || latest;
+} catch {
+  // Offline builds keep the hand-written banner.
+}
+const banner = latest === highlight.tag ? highlight.text : `Leash ${latest} is out. See what's new`;
+
+const heroCmd = 'helm install leash oci://ghcr.io/simplyzee/charts/leash -n leash-system --create-namespace';
+
+const installs = [
+  {
+    id: 'helm',
+    label: 'Helm',
+    lines: [
+      'helm repo add simplyzee https://charts.simplyzee.dev',
+      'helm install leash simplyzee/leash \\',
+      '  -n leash-system --create-namespace',
+    ],
+    note: 'From charts.simplyzee.dev',
+  },
+  {
+    id: 'oci',
+    label: 'Helm (OCI)',
+    lines: ['helm install leash oci://ghcr.io/simplyzee/charts/leash \\', '  -n leash-system --create-namespace'],
+    note: 'Straight from GitHub Container Registry',
+  },
+  {
+    id: 'yaml',
+    label: 'install.yaml',
+    lines: ['kubectl apply -f \\', `  ${repo}/releases/latest/download/install.yaml`],
+    note: 'Plain manifests, no Helm needed',
+  },
+  {
+    id: 'kind',
+    label: 'Try on kind',
+    lines: [
+      `git clone ${repo} && cd leash`,
+      './hack/demo/up.sh    # kind, Cilium, Vault and a leashed agent',
+      './hack/demo/run.sh   # walks through every guardrail',
+    ],
+    note: 'A full demo cluster on your laptop',
+  },
+  {
+    id: 'krew',
+    label: 'kubectl plugin',
+    lines: ['kubectl krew install leash', 'kubectl leash status -A'],
+    note: 'Krew listing in review; binaries are on every release',
+  },
+];
+// Copy without the trailing comments.
+const copyText = (lines: string[]) => lines.map((l) => l.replace(/ +#.*$/, '')).join('\n');
+const splitComment = (l: string) => {
+  const i = l.search(/ +#/);
+  return i < 0 ? [l, ''] : [l.slice(0, i), l.slice(i)];
+};
+
+// The terminal: typed commands (width animates in ch) and their real output.
+const term: Array<{ cmd?: string; out?: string; cls?: string; gap?: true }> = [
+  { cmd: 'kubectl leash status -n agents' },
+  { out: 'NAME           PHASE      BACKEND   TOKENS TODAY      AGENTS   APPROVALS   NOTES', cls: 'c-muted table' },
+  { out: 'claude-agent   Enforced   cilium    1.6M / 2M (82%)   3        1 pending', cls: 'table' },
+  { out: 'codex          Enforced   cilium    88.4k / 1M (8%)   1        -', cls: 'table' },
+  { gap: true },
+  { cmd: 'kubectl leash approve merge-pull-request-x7k2p -n agents' },
+  { out: 'Approved github/merge_pull_request for claude-agent-0 (merge-pull-request-x7k2p)', cls: 'c-green' },
+  { gap: true },
+  { cmd: 'kubectl leash freeze claude-agent -n agents --scale-to-zero' },
+  { out: 'AgentPolicy claude-agent is Frozen: all egress from its agents is denied (cilium network policy).', cls: 'c-orange' },
+  { out: 'Deployment claude-agent scaled to zero (3 replicas to restore on unfreeze).', cls: 'c-orange' },
+];
+let t = 0.4;
+const termLines = term.map((l) => {
+  if (l.gap) return l;
+  if (l.cmd) {
+    const n = l.cmd.length + 2;
+    const dur = Math.max(1, n / 30);
+    const style = `--w:${n}ch;--n:${n};--t:${dur.toFixed(2)}s;--d:${t.toFixed(2)}s`;
+    t += dur + 0.3;
+    return { ...l, style };
+  }
+  const style = `--d:${t.toFixed(2)}s`;
+  t += 0.2;
+  return { ...l, style };
+});
+
+const works = ['Kubernetes', 'Cilium', 'HashiCorp Vault', 'Anthropic', 'OpenAI', 'Model Context Protocol', 'Slack', 'Prometheus', 'Grafana', 'Loki', 'Helm', 'Krew'];
+
+const audit = [
+  ['c-green', 'allowed', 'model.call claude-sonnet'],
+  ['c-muted', 'model.usage', '1,204 in · 388 out'],
+  ['c-red', 'denied', 'mcp.call github/delete_repo'],
+  ['c-amber', 'approval_requested', 'github/merge_pull_request'],
+  ['c-green', 'approved', 'github/merge_pull_request'],
+  ['c-orange', 'policy.freeze', 'claude-agent'],
+];
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href="https://leash.simplyzee.dev/" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content="https://leash.simplyzee.dev/" />
+    <meta property="og:image" content="https://leash.simplyzee.dev/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script is:inline>document.documentElement.classList.add('js');</script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <a class="banner" href={`${repo}/releases/tag/${latest}`}>
+      <span class="pill">{latest}</span>{banner} <span aria-hidden="true">→</span>
+    </a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <a class="brand" href="/" aria-label="Leash home">
+          <svg width="34" height="34" viewBox="0 0 256 256" aria-hidden="true">
+            <defs>
+              <linearGradient id="logo-cord" gradientUnits="userSpaceOnUse" x1="52" y1="20" x2="200" y2="225"><stop offset="0" stop-color="#22D3EE" /><stop offset="1" stop-color="#6366F1" /></linearGradient>
+              <linearGradient id="logo-spark" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FBBF24" /><stop offset="1" stop-color="#F97316" /></linearGradient>
+            </defs>
+            <g transform="translate(-10 14)">
+              <path d="M118 74 L62 106 L62 174 L120 207 L178 174 L178 106" fill="none" stroke="url(#logo-cord)" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M178 106 C 178 84, 186 70, 196 60" fill="none" stroke="url(#logo-cord)" stroke-width="16" stroke-linecap="round" />
+              <ellipse cx="212" cy="38" rx="19" ry="27" transform="rotate(36 212 38)" fill="none" stroke="url(#logo-cord)" stroke-width="13" />
+              <circle cx="130" cy="67" r="12" fill="none" stroke="url(#logo-cord)" stroke-width="7" />
+              <path d="M120 108 C 124 134, 128 138, 154 142 C 128 146, 124 150, 120 176 C 116 150, 112 146, 86 142 C 112 138, 116 134, 120 108 Z" fill="url(#logo-spark)" />
+            </g>
+          </svg>
+          leash
+        </a>
+        <nav class="nav" aria-label="Main">
+          <a href="/docs/">Docs</a>
+          <a class="hide-sm" href="#features">Features</a>
+          <a class="hide-sm" href="#how">How it works</a>
+          <a class="hide-sm" href="#roadmap">Roadmap</a>
+          <a class="gh" href={repo} aria-label="Leash on GitHub">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="#0B1220" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.2.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17 4.7 18 5 18 5c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.2c0 .4.2.7.8.6A11.5 11.5 0 0 0 12 .5z" /></svg>
+            <span>Star on GitHub</span>
+          </a>
+          <a class="cta" href="/docs/quick-start/">Get started</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <svg class="hex hex-1" width="120" height="138" viewBox="0 0 120 138" aria-hidden="true"><path d="M60 4 L114 35 V103 L60 134 L6 103 V35 Z" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="2" /></svg>
+        <svg class="hex hex-2" width="70" height="80" viewBox="0 0 120 138" aria-hidden="true"><path d="M60 4 L114 35 V103 L60 134 L6 103 V35 Z" fill="#ECFEFF" stroke="#A5F3FC" stroke-width="3" /></svg>
+        <svg class="hex hex-3" width="54" height="62" viewBox="0 0 120 138" aria-hidden="true"><path d="M60 4 L114 35 V103 L60 134 L6 103 V35 Z" fill="#FFF7ED" stroke="#FED7AA" stroke-width="3" /></svg>
+
+        <div class="wrap hero-grid">
+          <div class="hero-copy">
+            <div class="chips">
+              <span class="chip"><span class="live-dot" aria-hidden="true"></span>Open source · Apache-2.0</span>
+              <span class="chip">Kubernetes operator</span>
+            </div>
+            <h1 id="hero-title">
+              Put your AI agents on a
+              <span class="underline">leash.<svg viewBox="0 0 300 40" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="under" x1="0" x2="1"><stop offset="0" stop-color="#22D3EE" /><stop offset="1" stop-color="#6366F1" /></linearGradient></defs><path d="M4 26 C 70 6, 140 34, 200 16 S 280 10, 296 22" fill="none" stroke="url(#under)" stroke-width="9" stroke-linecap="round" /></svg></span>
+            </h1>
+            <p class="hero-lede">Leash decides where your agents can reach, what they can spend and which tools they can run. Risky calls wait for a human. One switch stops everything.</p>
+            <div class="ctas">
+              <a class="btn btn-primary" href="/docs/quick-start/">Get started in 5 minutes</a>
+              <a class="btn btn-ghost" href={repo}>View the source</a>
+            </div>
+            <div class="cmd">
+              <code><span class="prompt">$ </span>{heroCmd}</code>
+              <button type="button" class="copy" data-copy={heroCmd}>Copy</button>
+            </div>
+          </div>
+
+          <div class="demo-col">
+            <div class="demo" id="demo" data-frozen="false">
+              <div class="demo-bar">
+                <div class="demo-status" id="demo-status" aria-live="polite">claude-agent · Enforced</div>
+                <button type="button" class="freeze" id="freeze" aria-pressed="false">Pull the kill switch</button>
+              </div>
+              <svg viewBox="0 0 600 400" role="img" aria-labelledby="demo-desc">
+                <desc id="demo-desc">An agent pod's calls pass through the Leash gateway to allowed services. A call to an unlisted host is stopped at the namespace boundary. When the kill switch is pulled, every call is stopped.</desc>
+                <rect x="16" y="40" width="208" height="320" rx="18" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" stroke-dasharray="6 6" />
+                <text x="34" y="66" font-size="13" font-weight="600" fill="#64748B">namespace: agents</text>
+                <rect x="248" y="40" width="168" height="320" rx="18" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5" stroke-dasharray="6 6" />
+                <text x="264" y="66" font-size="13" font-weight="600" fill="#64748B">leash-system</text>
+                <line class="fence" x1="224" y1="50" x2="224" y2="350" stroke-width="4" stroke-linecap="round" />
+                <rect x="40" y="166" width="160" height="78" rx="14" fill="#fff" stroke="#0B1220" stroke-width="1.5" />
+                <path d="M66 184 l12 7 v14 l-12 7 l-12 -7 v-14 z" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.5" />
+                <text x="88" y="200" font-size="15" font-weight="700" fill="#0B1220">claude-agent</text>
+                <text x="88" y="220" font-size="12" fill="#64748B">pod · no API keys</text>
+                <rect x="266" y="166" width="132" height="78" rx="14" fill="#EEF2FF" stroke="#4F46E5" stroke-width="2" />
+                <text x="332" y="200" font-size="15" font-weight="700" fill="#312E81" text-anchor="middle">leash-gateway</text>
+                <text x="332" y="220" font-size="12" fill="#4338CA" text-anchor="middle">model · budget · tool</text>
+                <rect x="440" y="70" width="144" height="52" rx="12" fill="#fff" stroke="#CBD5E1" stroke-width="1.5" />
+                <text x="512" y="101" font-size="13" font-weight="600" fill="#0B1220" text-anchor="middle">api.anthropic.com</text>
+                <rect x="440" y="150" width="144" height="52" rx="12" fill="#fff" stroke="#CBD5E1" stroke-width="1.5" />
+                <text x="512" y="181" font-size="13" font-weight="600" fill="#0B1220" text-anchor="middle">MCP: github</text>
+                <rect x="440" y="230" width="144" height="52" rx="12" fill="#fff" stroke="#CBD5E1" stroke-width="1.5" />
+                <text x="512" y="261" font-size="13" font-weight="600" fill="#0B1220" text-anchor="middle">vault</text>
+                <rect x="440" y="310" width="144" height="52" rx="12" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.5" stroke-dasharray="5 4" />
+                <text x="512" y="341" font-size="13" font-weight="600" fill="#B91C1C" text-anchor="middle">pastebin.example</text>
+                <g class="flow" fill="none" stroke="#CBD5E1" stroke-width="2" stroke-dasharray="6 6">
+                  <path d="M200 205 H266" />
+                  <path d="M398 195 C 420 195, 420 96, 440 96" />
+                  <path d="M398 215 C 420 215, 420 176, 440 176" />
+                  <path d="M200 230 C 300 300, 380 256, 440 256" />
+                  <path d="M200 236 C 210 236, 214 336, 224 336 L 440 336" stroke="#FCA5A5" />
+                </g>
+                <g class="when-live">
+                  <circle r="6" fill="#4F46E5"><animateMotion dur="1.1s" repeatCount="indefinite" path="M200 205 H266" /></circle>
+                  <circle r="6" fill="#06B6D4"><animateMotion dur="1.3s" begin="0.4s" repeatCount="indefinite" path="M398 195 C 420 195, 420 96, 440 96" /></circle>
+                  <circle r="6" fill="#06B6D4"><animateMotion dur="1.5s" begin="0.8s" repeatCount="indefinite" path="M398 215 C 420 215, 420 176, 440 176" /></circle>
+                  <circle r="5" fill="#4F46E5"><animateMotion dur="2.2s" begin="0.3s" repeatCount="indefinite" path="M200 230 C 300 300, 380 256, 440 256" /></circle>
+                  <circle r="6" fill="#DC2626"><animateMotion dur="1.8s" repeatCount="indefinite" path="M200 236 C 210 236, 214 336, 222 336" /><animate attributeName="opacity" dur="1.8s" repeatCount="indefinite" values="1;1;0" keyTimes="0;0.88;1" /></circle>
+                  <circle cx="224" cy="336" fill="none" stroke="#DC2626" stroke-width="3"><animate attributeName="r" dur="1.8s" repeatCount="indefinite" values="2;2;22" keyTimes="0;0.86;1" /><animate attributeName="opacity" dur="1.8s" repeatCount="indefinite" values="0;0;1;0" keyTimes="0;0.85;0.88;1" /></circle>
+                </g>
+                <g class="when-frozen">
+                  <circle r="6" fill="#EA580C"><animateMotion dur="1.2s" repeatCount="indefinite" path="M200 205 H222" /></circle>
+                  <circle r="6" fill="#EA580C"><animateMotion dur="1.6s" begin="0.5s" repeatCount="indefinite" path="M200 230 C 210 230, 216 260, 222 260" /></circle>
+                  <circle r="6" fill="#EA580C"><animateMotion dur="1.4s" begin="0.2s" repeatCount="indefinite" path="M200 186 C 210 186, 216 140, 222 140" /></circle>
+                  <circle cx="224" cy="205" fill="none" stroke="#EA580C" stroke-width="3"><animate attributeName="r" dur="1.2s" repeatCount="indefinite" values="2;2;26" keyTimes="0;0.8;1" /><animate attributeName="opacity" dur="1.2s" repeatCount="indefinite" values="0;0;1;0" keyTimes="0;0.78;0.82;1" /></circle>
+                  <rect x="174" y="12" width="252" height="26" rx="13" fill="#FFF7ED" stroke="#FDBA74" />
+                  <text x="300" y="30" font-size="12.5" font-weight="700" fill="#9A3412" text-anchor="middle">FROZEN · all egress denied</text>
+                </g>
+              </svg>
+              <div class="legend">
+                <span><i style="background:#4F46E5"></i>allowed call</span>
+                <span><i style="background:#DC2626"></i>not on the allowlist</span>
+                <span><i class="bar" style="background:#4F46E5"></i>the leash (network policy)</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="works" aria-label="Works with">
+        <div class="works-row">
+          <span class="works-label">Works with</span>
+          <div class="marquee">
+            <div class="marquee-track">
+              <ul>{works.map((w) => <li>{w}</li>)}</ul>
+              <ul aria-hidden="true">{works.map((w) => <li>{w}</li>)}</ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap problem" aria-labelledby="problem-title">
+        <div class="section-head" data-reveal>
+          <p class="eyebrow">The problem</p>
+          <h2 class="h2" id="problem-title">An agent is a workload that makes its own decisions.</h2>
+          <p class="lede">Kubernetes was built for code that does what it was written to do. Agents decide at runtime, so the defaults give them far more than they need.</p>
+        </div>
+        <div class="cards-3">
+          {[
+            ['Reach', 'Open egress by default. One injected prompt and your data is on its way out.', 'Only the hosts you list. Everything else is dropped at the pod, DNS included.'],
+            ['Spend', 'A provider key in an env var and no ceiling. A loop runs all night.', 'The gateway holds the keys, allows only your models and stops at the daily token budget.'],
+            ['Actions', 'MCP tools can merge, delete and deploy. Nobody is asked.', 'Allow, deny or hold every tool. Held calls wait for Approve in Slack or kubectl.'],
+          ].map(([h, before, after], i) => (
+            <div class="vs" data-reveal style={`--d:${i * 0.08}s`}>
+              <div class="vs-tags"><span class="tag tag-bad">Without Leash</span><span class="tag tag-good">With Leash</span></div>
+              <h3>{h}</h3>
+              <p class="before"><s>{before}</s></p>
+              <p class="after">{after}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section class="wrap features" id="features" aria-labelledby="features-title">
+        <div class="section-head-row" data-reveal>
+          <div class="section-head">
+            <p class="eyebrow">Six guardrails</p>
+            <h2 class="h2" id="features-title">Everything an agent does goes through a check.</h2>
+          </div>
+          <a class="more" href="/docs/">Read the guides →</a>
+        </div>
+
+        <div class="bento">
+          <div class="card card-wide card-dark card-kill" data-reveal>
+            <div>
+              <span class="num">01 · Kill switch</span>
+              <h3>One field stops everything.</h3>
+              <p>Set <code>frozen: true</code> or run <code>kubectl leash freeze</code>. Egress is cut, the agent's Vault identity is disabled, and optionally its Deployment is scaled to zero and its dynamic credentials revoked.</p>
+              <a class="more" href="/docs/kill-switch/" style="color:#C7D2FE">Use the kill switch →</a>
+            </div>
+            <div class="power-wrap">
+              <div class="power">
+                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9" /><path d="M6.3 7.3a8 8 0 1 0 11.4 0" /></svg>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" data-reveal style="--d:.08s">
+            <span class="num">02 · Egress allowlist</span>
+            <h3>Only the hosts you list.</h3>
+            <div class="rules">
+              <div class="ok"><span>api.anthropic.com</span><b>allow</b></div>
+              <div class="ok"><span>api.github.com</span><b>allow</b></div>
+              <div class="no"><span>everything else</span><b>drop</b></div>
+            </div>
+            <p>Cilium FQDN rules, or a standard NetworkPolicy fallback that fails closed and says so.</p>
+          </div>
+
+          <div class="card" data-reveal data-play>
+            <span class="num">03 · Models and budgets</span>
+            <h3>A ceiling on every day.</h3>
+            <div>
+              <div class="meter-row"><span>Tokens today (example)</span><span>1.6M / 2M</span></div>
+              <div class="meter"><div></div></div>
+            </div>
+            <p>The gateway holds the provider keys, allows only the models you name and refuses calls once the day's budget is spent.</p>
+          </div>
+
+          <div class="card" data-reveal style="--d:.08s">
+            <span class="num">04 · Human approval</span>
+            <h3>Risky tools wait for a yes.</h3>
+            <div class="slack">
+              <div><strong>Leash</strong> · claude-agent wants to call <code>merge_pull_request</code> on <code>github</code></div>
+              <div class="slack-btns"><span class="yes">Approve</span><span class="nope">Deny</span></div>
+            </div>
+            <p>Decide in Slack or with <code>kubectl leash approve</code>. Signed, final and on record.</p>
+          </div>
+
+          <div class="card" data-reveal style="--d:.16s">
+            <span class="num">05 · Scoped Vault credentials</span>
+            <h3>Short-lived, least privilege.</h3>
+            <div class="vault">
+              <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#4F46E5" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="15" r="4" /><path d="M11 12l9-9M17 6l3 3M15 8l2 2" /></svg>
+              <div>role leash.agents.claude-agent<br />paths secret/data/agents/claude/*<br />ttl 15m</div>
+            </div>
+            <p>One Vault role, policy and entity per agent, disabled the moment it's frozen.</p>
+          </div>
+
+          <div class="card card-wide" data-reveal>
+            <div>
+              <span class="num">06 · Audit trail</span>
+              <h3>Every decision, on record.</h3>
+              <p>An AgentRun per pod, a JSON line per decision and Prometheus metrics, for Loki and the bundled Grafana dashboard.</p>
+              <a class="more" href="/docs/audit/">Audit trail and dashboards →</a>
+            </div>
+            <div class="log" aria-hidden="true">
+              <div class="log-track">
+                {[...audit, ...audit].map(([c, a, rest]) => <span><span class={c}>{a}</span> {rest}</span>)}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="how" id="how" aria-labelledby="how-title">
+        <div class="wrap">
+          <div class="section-head" data-reveal>
+            <p class="eyebrow">How it works</p>
+            <h2 class="h2" id="how-title">Declare it in YAML. Leash wires up the rest.</h2>
+          </div>
+
+          <ol class="steps">
+            <li data-reveal><strong>You declare</strong><span>An AgentPolicy and, if you use Vault, an AgentIdentity, next to the agent's Deployment in Git.</span></li>
+            <li data-reveal style="--d:.08s"><strong>The operator enforces</strong><span>It writes the network policy, the Vault role and entity, and flags anything that widens them.</span></li>
+            <li data-reveal style="--d:.16s"><strong>The gateway checks</strong><span>Every model and MCP call: which agent, which model, how much budget, which tool, does it need a human.</span></li>
+            <li data-reveal style="--d:.24s"><strong>Everything is recorded</strong><span>AgentRuns, audit lines and Prometheus metrics, ready for your dashboards and alerts.</span></li>
+          </ol>
+
+          <div class="panes">
+            <div class="pane" data-reveal>
+              <div class="pane-tabs" role="tablist" aria-label="Example resources" data-tabs>
+                <button type="button" role="tab" id="tab-policy" aria-controls="pane-policy" aria-selected="true">agentpolicy.yaml</button>
+                <button type="button" role="tab" id="tab-identity" aria-controls="pane-identity" aria-selected="false" tabindex="-1">agentidentity.yaml</button>
+              </div>
+              <pre role="tabpanel" id="pane-policy" aria-labelledby="tab-policy" tabindex="0"><span class="k">apiVersion</span>: leash.simplyzee.dev/v1alpha1
+<span class="k">kind</span>: AgentPolicy
+<span class="k">metadata</span>: {'{'} name: claude-agent, namespace: agents {'}'}
+<span class="k">spec</span>:
+  <span class="k">agentSelector</span>:
+    <span class="k">matchLabels</span>: {'{'} app: claude-agent {'}'}
+  <span class="k">egress</span>:
+    <span class="k">fqdns</span>:
+    - {'{'} matchName: api.github.com, ports: [<span class="v">443</span>] {'}'}
+  <span class="k">models</span>:
+    <span class="k">allow</span>: ["claude-sonnet-*"]
+    <span class="k">dailyTokenBudget</span>: <span class="v">2000000</span>
+  <span class="k">mcp</span>:
+    <span class="k">servers</span>:
+    - <span class="k">name</span>: github
+      <span class="k">denyTools</span>: ["delete_*"]
+      <span class="k">requireApproval</span>: [merge_pull_request]
+  <span class="k">frozen</span>: <span class="v">false</span>
+  <span class="k">onFreeze</span>: {'{'} scaleToZero: <span class="v">true</span> {'}'}</pre>
+              <pre role="tabpanel" id="pane-identity" aria-labelledby="tab-identity" tabindex="0" hidden><span class="k">apiVersion</span>: leash.simplyzee.dev/v1alpha1
+<span class="k">kind</span>: AgentIdentity
+<span class="k">metadata</span>: {'{'} name: claude-agent, namespace: agents {'}'}
+<span class="k">spec</span>:
+  <span class="k">serviceAccountName</span>: claude-agent
+  <span class="k">policyRef</span>: {'{'} name: claude-agent {'}'}
+  <span class="k">vault</span>:
+    <span class="k">ttl</span>: 15m
+    <span class="k">secretPaths</span>:
+    - secret/data/agents/claude/*
+    - database/creds/claude-agent
+    <span class="k">revokeOnFreeze</span>:
+    - database/creds/claude-agent</pre>
+            </div>
+
+            <div class="pane" data-reveal data-play style="--d:.1s">
+              <div class="term-head" aria-hidden="true">
+                <i style="background:#F87171"></i><i style="background:#FBBF24"></i><i style="background:#4ADE80"></i><span style="margin-left:8px">kubectl leash</span>
+              </div>
+              <div class="term" role="img" aria-label="kubectl leash status, approve and freeze, with their output">
+                {termLines.map((l) =>
+                  l.gap ? <div class="gap"></div>
+                  : l.cmd ? <div class="typed" style={l.style}><span class="prompt">$ </span>{l.cmd}</div>
+                  : <div class={`out ${l.cls ?? ''}`} style={l.style}>{l.out}</div>
+                )}
+                <div><span class="prompt">$ </span><span class="caret"></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap install" id="install" aria-labelledby="install-title">
+        <div class="install-copy" data-reveal>
+          <p class="eyebrow">Get started</p>
+          <h2 class="h2" id="install-title">Running in five minutes.</h2>
+          <p class="lede">Pick how you install. Cilium and Vault are optional: without them Leash falls back and tells you exactly what it can't enforce.</p>
+          <a class="more" href="/docs/install/">Full install guide →</a>
+        </div>
+        <div class="install-box" data-reveal style="--d:.1s">
+          <div class="install-tabs" role="tablist" aria-label="Install method" data-tabs>
+            {installs.map((i, n) => (
+              <button type="button" role="tab" id={`tab-${i.id}`} aria-controls={`panel-${i.id}`} aria-selected={n === 0 ? 'true' : 'false'} tabindex={n === 0 ? undefined : '-1'}>{i.label}</button>
+            ))}
+          </div>
+          {installs.map((i, n) => (
+            <div class="install-panel" role="tabpanel" id={`panel-${i.id}`} aria-labelledby={`tab-${i.id}`} hidden={n !== 0}>
+              <pre>{i.lines.map((l, k) => {
+                const [code, comment] = splitComment(l);
+                return <>{code}{comment && <span class="cm">{comment}</span>}{k < i.lines.length - 1 ? '\n' : ''}</>;
+              })}</pre>
+              <div class="install-foot">
+                <span>{i.note}</span>
+                <button type="button" class="copy" data-copy={copyText(i.lines)}>Copy</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section class="principles" aria-labelledby="principles-title">
+        <div class="wrap">
+          <h2 class="h2" id="principles-title" data-reveal>Cloud native, the boring way. On purpose.</h2>
+          <div class="pgrid">
+            <div data-reveal style="--c:#22D3EE"><strong>Kubernetes-native</strong><span>CRDs, conditions and events. No extra control plane, database or UI to run.</span></div>
+            <div data-reveal style="--c:#818CF8;--d:.08s"><strong>Fails closed</strong><span>If a rule can't be enforced, the agent loses access and the policy says why.</span></div>
+            <div data-reveal style="--c:#FBBF24;--d:.16s"><strong>No lock-in</strong><span>Cilium and Vault are optional. Standard NetworkPolicy works everywhere.</span></div>
+            <div data-reveal style="--c:#F97316;--d:.24s"><strong>Small enough to audit</strong><span>One operator, one gateway, Apache-2.0. Read every line that guards your agents.</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap roadmap" id="roadmap" aria-labelledby="roadmap-title">
+        <div class="section-head-row" data-reveal>
+          <div class="section-head">
+            <p class="eyebrow">Roadmap</p>
+            <h2 class="h2" id="roadmap-title">Built in the open, headed for v1.0.</h2>
+          </div>
+          <a class="more" href={repo}>Follow along on GitHub →</a>
+        </div>
+        <div class="timeline" data-play data-reveal>
+          <ol>
+            <li class="done"><span class="dot" aria-hidden="true"></span><span class="when">Shipped · v0.1 to v0.4</span><strong>The guardrails</strong><span>Egress, kill switch, gateway and budgets, approvals, Vault, audit, kubectl plugin, HA gateway.</span></li>
+            <li class="now"><span class="dot" aria-hidden="true"></span><span class="when">Now · v0.5</span><strong>Adoption and trust</strong><span>This website and docs, Krew, signed releases and SBOMs, EKS, GKE and AKS.</span></li>
+            <li><span class="dot" aria-hidden="true"></span><span class="when">Next · v0.6 to v0.8</span><strong>Deeper guardrails</strong><span>Tool argument rules, rate limits, cost budgets, redaction, more providers, tracing.</span></li>
+            <li><span class="dot" aria-hidden="true"></span><span class="when">Later · v1.0</span><strong>Stable and fleet-wide</strong><span>v1 API, cluster-wide policies, a web UI, multi-cluster.</span></li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="wrap join" aria-labelledby="join-title">
+        <div class="join-box" data-reveal>
+          <svg class="hex" width="260" height="300" viewBox="0 0 120 138" aria-hidden="true"><path d="M60 4 L114 35 V103 L60 134 L6 103 V35 Z" fill="none" stroke="#A5B4FC" stroke-width="2" /></svg>
+          <div class="join-copy">
+            <h2 class="h2" id="join-title">Leash is open source. Come build it.</h2>
+            <p>Star the repo, open an issue with an idea or a bug, or pick something off the roadmap. Every guardrail started as somebody's "what if the agent…".</p>
+          </div>
+          <div class="ctas">
+            <a class="btn btn-dark" href={repo}>Star on GitHub</a>
+            <a class="btn btn-ghost" href={`${repo}/issues/new/choose`}>Open an issue</a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="foot-brand">
+          <span class="brand">leash</span>
+          <span class="foot-note">Guardrails for AI agents in Kubernetes. Apache-2.0, built by <a href="https://simplyzee.dev">simplyzee</a>.</span>
+        </div>
+        <nav aria-label="Docs"><strong>Docs</strong><a href="/docs/quick-start/">Quick start</a><a href="/docs/install/">Install</a><a href="/docs/how-it-works/">How it works</a><a href="/docs/kubectl-leash/">kubectl leash</a></nav>
+        <nav aria-label="Project"><strong>Project</strong><a href={`${repo}/releases`}>Releases</a><a href="#roadmap">Roadmap</a><a href="https://charts.simplyzee.dev">Helm charts</a><a href={`${repo}/blob/main/LICENSE`}>License</a></nav>
+        <nav aria-label="Community"><strong>Community</strong><a href={repo}>GitHub</a><a href={`${repo}/issues/new/choose`}>Issues and ideas</a><a href={`${repo}/security/advisories/new`}>Report a vulnerability</a></nav>
+      </div>
+    </footer>
+
+    <script>
+      // Copy buttons
+      for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+        let timer: number | undefined;
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copy ?? '');
+            btn.textContent = 'Copied';
+            btn.classList.add('done');
+          } catch {
+            btn.textContent = 'Press Ctrl+C';
+          }
+          clearTimeout(timer);
+          timer = window.setTimeout(() => {
+            btn.textContent = 'Copy';
+            btn.classList.remove('done');
+          }, 1600);
+        });
+      }
+
+      // Tabs, with arrow keys
+      for (const list of document.querySelectorAll<HTMLElement>('[data-tabs]')) {
+        const tabs = [...list.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+        const select = (tab: HTMLButtonElement) => {
+          for (const t of tabs) {
+            const on = t === tab;
+            t.setAttribute('aria-selected', String(on));
+            t.tabIndex = on ? 0 : -1;
+            const panel = document.getElementById(t.getAttribute('aria-controls') ?? '');
+            if (panel) panel.hidden = !on;
+          }
+        };
+        tabs.forEach((tab, i) => {
+          tab.addEventListener('click', () => select(tab));
+          tab.addEventListener('keydown', (e) => {
+            const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+            if (!step) return;
+            e.preventDefault();
+            const next = tabs[(i + step + tabs.length) % tabs.length];
+            select(next);
+            next.focus();
+          });
+        });
+      }
+
+      // The kill-switch demo
+      const demo = document.getElementById('demo');
+      const freeze = document.getElementById('freeze');
+      const status = document.getElementById('demo-status');
+      freeze?.addEventListener('click', () => {
+        const frozen = demo?.dataset.frozen !== 'true';
+        if (demo) demo.dataset.frozen = String(frozen);
+        freeze.setAttribute('aria-pressed', String(frozen));
+        freeze.textContent = frozen ? 'Release the leash' : 'Pull the kill switch';
+        if (status) status.textContent = frozen ? 'claude-agent · Frozen' : 'claude-agent · Enforced';
+      });
+
+      // Reveal on scroll, and start animations only once they're on screen.
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const targets = document.querySelectorAll('[data-reveal], [data-play]');
+      if (reduced || !('IntersectionObserver' in window)) {
+        targets.forEach((el) => el.classList.add('in'));
+        if (reduced) document.querySelectorAll('svg').forEach((s) => s.pauseAnimations?.());
+      } else {
+        const io = new IntersectionObserver(
+          (entries) => {
+            for (const e of entries) {
+              if (e.isIntersecting) {
+                e.target.classList.add('in');
+                io.unobserve(e.target);
+              }
+            }
+          },
+          { rootMargin: '0px 0px -10% 0px', threshold: 0.15 },
+        );
+        targets.forEach((el) => io.observe(el));
+      }
+    </script>
+  </body>
+</html>

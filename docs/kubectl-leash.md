@@ -1,4 +1,7 @@
-# kubectl leash
+---
+title: kubectl leash
+description: "The kubectl plugin: status, runs, approvals, approve and deny, freeze and unfreeze."
+---
 
 A kubectl plugin for the everyday Leash jobs: see what agents are doing, stop
 one now, and answer a held tool call.

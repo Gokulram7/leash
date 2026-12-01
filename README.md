@@ -13,6 +13,8 @@
 
 <p align="center"><b>kagent and agent-sandbox run your agents. Leash keeps them on a leash.</b></p>
 
+<p align="center"><a href="https://leash.simplyzee.dev">Website</a> · <a href="https://leash.simplyzee.dev/docs/">Docs</a> · <a href="https://leash.simplyzee.dev/docs/quick-start/">Quick start</a></p>
+
 <p align="center">
   <a href="docs/assets/leash-launch-film.mp4"><img alt="Watch the 60-second Leash launch film" src="docs/assets/launch-film-poster.jpg" width="720"></a>
 </p>
@@ -216,6 +218,17 @@ Deploy in-cluster:
 ```sh
 make docker-build docker-push IMG=ghcr.io/simplyzee/leash:dev
 make deploy IMG=ghcr.io/simplyzee/leash:dev
+```
+
+### Website and docs
+
+The site at [leash.simplyzee.dev](https://leash.simplyzee.dev) lives in `site/`
+(Astro and Starlight). Its docs are the Markdown files in `docs/`, so they read
+the same on GitHub: link between them as relative `.md` files and the site
+rewrites the links. Merging to `main` deploys it to GitHub Pages.
+
+```sh
+cd site && npm ci && npm run dev    # http://localhost:4321
 ```
 
 ### Releasing
