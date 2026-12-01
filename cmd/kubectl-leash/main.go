@@ -1,5 +1,5 @@
 /*
-Copyright 2026 The Leash Authors.
+Copyright 2026 simplyzee.
 */
 
 // Command kubectl-leash is the Leash kubectl plugin. Put it on your PATH and

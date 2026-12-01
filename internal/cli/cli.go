@@ -1,5 +1,5 @@
 /*
-Copyright 2026 The Leash Authors.
+Copyright 2026 simplyzee.
 */
 
 // Package cli implements kubectl leash: a kubectl plugin for the day-to-day

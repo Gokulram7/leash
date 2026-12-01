@@ -1,5 +1,5 @@
 /*
-Copyright 2026 The Leash Authors.
+Copyright 2026 simplyzee.
 */
 
 // Package v1alpha1 contains API Schema definitions for the leash v1alpha1 API group.

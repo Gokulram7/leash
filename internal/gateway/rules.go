@@ -1,5 +1,5 @@
 /*
-Copyright 2026 The Leash Authors.
+Copyright 2026 simplyzee.
 */
 
 // Package gateway is the Leash gateway: a proxy for model APIs and MCP servers

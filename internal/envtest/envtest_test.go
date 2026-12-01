@@ -1,7 +1,7 @@
 //go:build envtest
 
 /*
-Copyright 2026 The Leash Authors.
+Copyright 2026 simplyzee.
 */
 
 // Package envtest runs Leash's CRDs and controllers against a real API server
