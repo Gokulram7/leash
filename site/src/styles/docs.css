@@ -1,0 +1,66 @@
+/* Leash theme for the docs: bright, white, indigo and cyan from the logo. */
+:root {
+  --sl-font: 'Inter Variable', Inter, system-ui, sans-serif;
+  --sl-font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  --leash-display: 'Bricolage Grotesque Variable', 'Inter Variable', sans-serif;
+  --sl-content-width: 48rem;
+}
+
+/* Dark */
+:root {
+  --sl-color-accent-low: #1e1b4b;
+  --sl-color-accent: #6366f1;
+  --sl-color-accent-high: #c7d2fe;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #e2e8f0;
+  --sl-color-gray-2: #cbd5e1;
+  --sl-color-gray-3: #94a3b8;
+  --sl-color-gray-4: #64748b;
+  --sl-color-gray-5: #334155;
+  --sl-color-gray-6: #111827;
+  --sl-color-black: #0b1220;
+}
+
+/* Light, the default look */
+:root[data-theme='light'] {
+  --sl-color-accent-low: #eef2ff;
+  --sl-color-accent: #4f46e5;
+  --sl-color-accent-high: #3730a3;
+  --sl-color-white: #0b1220;
+  --sl-color-gray-1: #1e293b;
+  --sl-color-gray-2: #334155;
+  --sl-color-gray-3: #475569;
+  --sl-color-gray-4: #64748b;
+  --sl-color-gray-5: #cbd5e1;
+  --sl-color-gray-6: #f1f5f9;
+  --sl-color-gray-7: #f8fafc;
+  --sl-color-black: #ffffff;
+  --sl-color-bg-nav: rgba(255, 255, 255, 0.9);
+  --sl-color-bg-sidebar: #ffffff;
+  --sl-color-hairline: #eef2f7;
+  --sl-color-hairline-light: #e2e8f0;
+}
+
+h1, h2, h3, .site-title, .hero h1 {
+  font-family: var(--leash-display);
+  letter-spacing: -0.02em;
+}
+.sl-markdown-content h2 { font-weight: 700; }
+#_top { font-weight: 800; letter-spacing: -0.03em; }
+
+header.header { backdrop-filter: blur(12px); }
+.site-title { font-weight: 800; font-size: 1.35rem; }
+
+.sl-markdown-content :not(pre) > code {
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-accent-high);
+  border-radius: 6px;
+  padding: 0.1em 0.35em;
+}
+
+.expressive-code .frame { border-radius: 14px; overflow: hidden; }
+
+.sl-markdown-content table { border-radius: 12px; overflow: hidden; }
+
+/* Cards on the docs home */
+.card-grid .card { border-radius: 18px; }

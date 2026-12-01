@@ -1,0 +1,35 @@
+---
+title: Leash documentation
+description: Install Leash, put guardrails on your first agent, and run it in production.
+sidebar:
+  label: Overview
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Leash is a Kubernetes operator that puts guardrails on AI agents. It decides
+where an agent can reach, what it can spend and which tools it can run. Risky
+calls wait for a human, and one switch stops everything.
+
+Every page here lives in the [`docs/` folder of the repo](https://github.com/simplyzee/leash/tree/main/docs),
+so if something is wrong or missing, a pull request fixes it for everyone.
+
+## Start here
+
+<CardGrid>
+  <LinkCard title="Quick start" description="See every guardrail work on kind, in one command." href="/docs/quick-start/" />
+  <LinkCard title="Install" description="Helm, OCI or plain manifests." href="/docs/install/" />
+  <LinkCard title="Leash your first agent" description="Point an agent at the gateway and write its policy." href="/docs/first-agent/" />
+  <LinkCard title="How Leash works" description="The operator, the gateway and the four resources." href="/docs/how-it-works/" />
+</CardGrid>
+
+## Guides
+
+<CardGrid>
+  <Card title="Egress" icon="random">Allow only the hosts an agent needs. [Restrict egress →](/docs/egress/)</Card>
+  <Card title="Kill switch" icon="warning">Cut an agent off, stop it and revoke its credentials. [Use the kill switch →](/docs/kill-switch/)</Card>
+  <Card title="Models and budgets" icon="star">Allow models and cap daily tokens. [Set budgets →](/docs/models-and-budgets/)</Card>
+  <Card title="Tools and approvals" icon="approve-check">Deny or hold MCP tools; approve in Slack. [Gate tools →](/docs/mcp-and-approvals/)</Card>
+  <Card title="Vault" icon="seti:lock">Short-lived, scoped credentials per agent. [Connect Vault →](/docs/vault/)</Card>
+  <Card title="Audit" icon="document">AgentRuns, audit logs and Grafana. [Audit trail →](/docs/audit/)</Card>
+</CardGrid>

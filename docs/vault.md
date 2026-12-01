@@ -1,4 +1,7 @@
-# Vault integration (AgentIdentity)
+---
+title: Vault credentials
+description: Short-lived, scoped Vault tokens for agents with AgentIdentity, and setting up Vault for Leash.
+---
 
 An `AgentIdentity` gives agents short-lived Vault tokens, scoped to the secrets they
 need, that the `AgentPolicy` kill switch can cut off instantly.
