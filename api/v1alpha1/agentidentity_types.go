@@ -11,6 +11,16 @@ import (
 // PhaseActive is reported by an AgentIdentity whose credentials are usable.
 const PhaseActive = "Active"
 
+// ConditionUnguardedPods is True on an AgentIdentity when pods run as its
+// ServiceAccount without being selected by its AgentPolicy: they can read the
+// agent's Vault secrets with no egress allowlist or kill switch.
+const ConditionUnguardedPods = "UnguardedPods"
+
+// ConditionPodsWithoutIdentity is True when agent pods selected by the
+// AgentPolicy run as a different ServiceAccount, so they can't log in to Vault
+// as this identity.
+const ConditionPodsWithoutIdentity = "PodsWithoutIdentity"
+
 // AgentIdentitySpec gives agents a ServiceAccount and short-lived Vault credentials.
 type AgentIdentitySpec struct {
 	// ServiceAccountName the agents run as. Leash creates it if it doesn't exist,

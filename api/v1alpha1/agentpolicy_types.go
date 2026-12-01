@@ -29,6 +29,10 @@ const (
 	// active backend (for example FQDN rules without Cilium). Unenforceable rules are
 	// always failed closed: the traffic they would allow stays blocked.
 	ConditionDegraded = "Degraded"
+	// ConditionEgressWidened is True when other network policies also allow egress
+	// from the agent pods, so they can reach more than this AgentPolicy allows.
+	// Network policies add up; Leash can't take away what another one allows.
+	ConditionEgressWidened = "EgressWidened"
 )
 
 // AgentPolicySpec defines what a set of AI agent pods is allowed to do.

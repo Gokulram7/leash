@@ -232,7 +232,13 @@ latest `main`, then publishes the images, the GitHub release with
   on agent pods (as the demo does), or use fully qualified names with a trailing dot.
 - **Policies add up.** Network policies are additive, so another policy that selects
   the same agent pods can widen what Leash allows. Only the Cilium kill switch
-  (`egressDeny`) overrides other policies.
+  (`egressDeny`) overrides other policies. Leash flags this: the AgentPolicy's
+  `EgressWidened` condition (and a warning event) names every NetworkPolicy or
+  CiliumNetworkPolicy that also allows the agents egress.
+- **Identities are checked against their pods.** An AgentIdentity reports
+  `UnguardedPods` when pods run as its ServiceAccount without being selected by
+  its AgentPolicy (they could read its Vault secrets with no guardrails), and
+  `PodsWithoutIdentity` when agent pods run as some other ServiceAccount.
 - **Empty selectors are rejected,** so a typo can't leash a whole namespace.
 - **Scale to zero vs. other controllers.** GitOps tools (Argo CD, Flux) may sync a
   scaled-down agent back up; Leash scales it down again within 30s, and egress
@@ -254,7 +260,8 @@ latest `main`, then publishes the images, the GitHub release with
 
 - [x] **M1:** `AgentPolicy` egress allowlist and kill switch (Cilium, with NetworkPolicy fallback)
 - [x] **M2:** `AgentIdentity`, scoped short-lived Vault tokens, Vault entity disabled when the agent is frozen
-- [ ] Revoke an agent's tokens when its pod exits; flag agent pods not running as their identity's ServiceAccount
+- [x] Flag agent pods not running as their identity's ServiceAccount, and pods using it without guardrails
+- [ ] Revoke an agent's tokens when its pod exits
 - [x] **M3:** Leash gateway: model allowlist, daily token budgets, provider key injection, MCP tool gating, human approval via `ToolApproval` and Slack
 - [x] Gateway runs highly available: budgets and AgentRuns shared across replicas
 - [x] Approve and deny from Slack with buttons
@@ -263,4 +270,4 @@ latest `main`, then publishes the images, the GitHub release with
 - [x] `kubectl leash` plugin: status, runs, approvals, approve/deny, freeze/unfreeze
 - [x] Freeze can also scale agents to zero (`spec.onFreeze.scaleToZero`) and restore them
 - [x] Freeze can revoke the agents' dynamic Vault credentials (`spec.vault.revokeOnFreeze`)
-- [ ] Admission check that warns when other policies widen an agent's egress
+- [x] Warn when other network policies widen an agent's egress (`EgressWidened` condition)

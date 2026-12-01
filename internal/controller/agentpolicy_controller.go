@@ -7,6 +7,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	networkingv1 "k8s.io/api/networking/v1"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"strings"
 	"time"
 
@@ -148,6 +150,7 @@ func (r *AgentPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			fmt.Sprintf("Egress allowlist enforced by %s network policy %s", r.Backend.Name(), obj.GetName()))
 	}
 	r.setDegraded(policy, original, warnings)
+	r.setWidened(ctx, policy, original)
 
 	result, err := r.reconcileScale(ctx, policy, original)
 	if err != nil {
@@ -155,6 +158,9 @@ func (r *AgentPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			log.Error(serr, "updating status")
 		}
 		return ctrl.Result{}, err
+	}
+	if result.RequeueAfter == 0 || result.RequeueAfter > overlapRecheck {
+		result.RequeueAfter = overlapRecheck
 	}
 	return result, r.updateStatus(ctx, policy, original)
 }
@@ -249,6 +255,9 @@ func (r *AgentPolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&leashv1alpha1.AgentPolicy{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(r.Backend.NewObject(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// Other network policies in the namespace may widen the agents' egress.
+		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(policiesInNamespace(mgr.GetClient())),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("agentpolicy").
 		Complete(r)
 }
