@@ -12,6 +12,7 @@ import (
 	"flag"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -20,6 +21,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -50,6 +52,8 @@ func main() {
 		flushInterval time.Duration
 		approvalPoll  time.Duration
 		auditLog      bool
+		slackAddr     string
+		slackUsers    string
 	)
 	flag.StringVar(&listenAddr, "listen-address", ":8080", "Address agents connect to.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":9090", "Prometheus metrics address. Use 0 to disable.")
@@ -57,6 +61,9 @@ func main() {
 	flag.StringVar(&configPath, "config", "/etc/leash/gateway.yaml", "Provider and MCP server registry.")
 	flag.DurationVar(&flushInterval, "usage-flush-interval", 15*time.Second, "How often token usage is written to AgentPolicy status.")
 	flag.BoolVar(&auditLog, "audit-log", true, "Write every decision as a JSON audit line to stdout.")
+	flag.StringVar(&slackAddr, "slack-listen-address", ":8082",
+		"Address for Slack's button clicks (needs SLACK_SIGNING_SECRET). Kept apart from the agents' port so only it is exposed to Slack.")
+	flag.StringVar(&slackUsers, "slack-approvers", "", "Comma-separated Slack user IDs allowed to approve or deny. Empty: anyone in the channel.")
 	flag.DurationVar(&approvalPoll, "approval-poll-interval", 2*time.Second, "How often a waiting tool call checks its ToolApproval.")
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
@@ -95,9 +102,44 @@ func main() {
 		PollInterval: approvalPoll,
 		OnNotifyErr:  func(err error) { log.Error(err, "sending approval notification") },
 	}
+	signingSecret := os.Getenv("SLACK_SIGNING_SECRET")
 	if hook := os.Getenv("SLACK_WEBHOOK_URL"); hook != "" {
-		approver.Notifier = &gateway.SlackNotifier{WebhookURL: hook}
-		setupLog.Info("Slack approval notifications enabled")
+		approver.Notifier = &gateway.SlackNotifier{WebhookURL: hook, Interactive: signingSecret != ""}
+		setupLog.Info("Slack approval notifications enabled", "buttons", signingSecret != "")
+	}
+	if signingSecret != "" {
+		approvers := map[string]bool{}
+		for _, u := range strings.Split(slackUsers, ",") {
+			if u = strings.TrimSpace(u); u != "" {
+				approvers[u] = true
+			}
+		}
+		slack := &gateway.SlackInteractions{
+			SigningSecret: signingSecret,
+			// Reads uncached: a click must see the current decision.
+			Client:    uncachedReads{Client: mgr.GetClient(), reader: mgr.GetAPIReader()},
+			Approvers: approvers,
+			Log:       log.WithName("slack"),
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/slack/interactions", slack)
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			hs := &http.Server{Addr: slackAddr, Handler: mux, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+			go func() {
+				<-ctx.Done()
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = hs.Shutdown(shutdownCtx)
+			}()
+			log.Info("serving Slack interactions", "address", slackAddr, "approvers", len(approvers))
+			if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return err
+			}
+			return nil
+		})); err != nil {
+			setupLog.Error(err, "adding Slack server")
+			os.Exit(1)
+		}
 	}
 
 	// AgentRuns are written, never watched: read them uncached so the gateway
@@ -173,4 +215,14 @@ func main() {
 		setupLog.Error(err, "gateway stopped")
 		os.Exit(1)
 	}
+}
+
+// uncachedReads reads from the API server and writes through the manager's client.
+type uncachedReads struct {
+	client.Client
+	reader client.Reader
+}
+
+func (c uncachedReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return c.reader.Get(ctx, key, obj, opts...)
 }

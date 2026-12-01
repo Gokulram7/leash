@@ -33,7 +33,8 @@ rules:
   # Ask humans to approve tool calls.
   - apiGroups: ["leash.simplyzee.dev"]
     resources: ["toolapprovals"]
-    verbs: ["create", "get", "list", "watch"]
+    # patch: decisions made with Slack's buttons.
+    verbs: ["create", "get", "list", "watch", "patch"]
   # Record what each agent did.
   - apiGroups: ["leash.simplyzee.dev"]
     resources: ["agentruns"]
@@ -136,6 +137,12 @@ spec:
             - --approval-poll-interval={{ .Values.gateway.approvalPollInterval }}
             - --zap-log-level={{ .Values.gateway.logLevel }}
             - --audit-log={{ .Values.audit.log }}
+            {{- if .Values.gateway.slack.interactive }}
+            - --slack-listen-address=:{{ .Values.gateway.slack.port }}
+            {{- with .Values.gateway.slack.approvers }}
+            - --slack-approvers={{ join "," . }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.gateway.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -153,6 +160,10 @@ spec:
               containerPort: {{ .Values.gateway.port }}
             - name: metrics
               containerPort: {{ .Values.gateway.metricsPort }}
+            {{- if .Values.gateway.slack.interactive }}
+            - name: slack
+              containerPort: {{ .Values.gateway.slack.port }}
+            {{- end }}
           volumeMounts:
             - name: config
               mountPath: /etc/leash
@@ -225,6 +236,60 @@ spec:
     - name: metrics
       port: {{ .Values.gateway.metricsPort }}
       targetPort: metrics
+{{- if .Values.gateway.slack.interactive }}
+---
+# Only Slack's button clicks: expose this one, never the agents' port.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "leash.gateway.name" . }}-slack
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "leash.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "leash.gateway.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: slack
+      port: 80
+      targetPort: slack
+{{- with .Values.gateway.slack.ingress }}
+{{- if .enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "leash.gateway.name" $ }}-slack
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "leash.labels" $ | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ required "gateway.slack.ingress.host is required" .host | quote }}
+      http:
+        paths:
+          - path: /slack/interactions
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "leash.gateway.name" $ }}-slack
+                port:
+                  name: slack
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if gt (int .Values.gateway.replicas) 1 }}
 ---
 apiVersion: policy/v1

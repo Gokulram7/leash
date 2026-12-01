@@ -114,8 +114,84 @@ $ kubectl -n agents patch tap merge-pull-request-x7k2p --type merge -p '{"spec":
 
 Set `"decision":"Denied"` (and optionally `"reason":"..."`) to refuse it. The
 decision is final, and the request fields can't be edited. If nobody decides
-before `approvalTimeout` (default 5m), the call is refused. With
-`SLACK_WEBHOOK_URL` set, every request is posted to Slack with these commands.
+before `approvalTimeout` (default 5m), the call is refused. `kubectl leash
+approvals`, `approve` and `deny` do the same with less typing.
+
+## Approving from Slack
+
+With `SLACK_WEBHOOK_URL` set, every request is posted to a Slack channel. Add
+`SLACK_SIGNING_SECRET` and the post gets **Approve** and **Deny** buttons;
+once someone clicks one, the message is replaced by the outcome and who
+decided.
+
+1. **Create a Slack app** at <https://api.slack.com/apps> → *Create New App* →
+   *From a manifest*, with your own host:
+
+   ```yaml
+   display_information:
+     name: Leash
+     description: Approve or deny AI agents' tool calls
+   features:
+     bot_user:
+       display_name: Leash
+   oauth_config:
+     scopes:
+       bot: [incoming-webhook]
+   settings:
+     interactivity:
+       is_enabled: true
+       request_url: https://leash.example.com/slack/interactions
+   ```
+
+2. **Install it** to your workspace and pick the approvals channel. Copy the
+   webhook URL (*Incoming Webhooks*) and the signing secret (*Basic Information*).
+
+3. **Give them to the gateway:**
+
+   ```sh
+   kubectl -n leash-system create secret generic leash-gateway-credentials \
+     --from-literal=ANTHROPIC_API_KEY=sk-ant-... \
+     --from-literal=SLACK_WEBHOOK_URL=https://hooks.slack.com/services/... \
+     --from-literal=SLACK_SIGNING_SECRET=... \
+     --dry-run=client -o yaml | kubectl apply -f -
+   ```
+
+4. **Let Slack reach the gateway.** Button clicks arrive on a separate port
+   (8082), never the one agents use. With the chart:
+
+   ```yaml
+   gateway:
+     credentials:
+       existingSecret: leash-gateway-credentials
+     slack:
+       interactive: true
+       approvers: [U012AB3CD, U045EF6GH]   # Slack member IDs; empty = anyone in the channel
+       ingress:
+         enabled: true
+         className: nginx
+         host: leash.example.com
+         tls:
+         - hosts: [leash.example.com]
+           secretName: leash-slack-tls
+   ```
+
+   The Ingress routes only `/slack/interactions`, to a `leash-gateway-slack`
+   Service. With kustomize, add a Service for port 8082 and your own Ingress, and
+   pass `--slack-approvers` to the gateway.
+
+How it's kept safe:
+
+- Every click is checked against Slack's signature (HMAC with the signing
+  secret) and must be under 5 minutes old, so nobody else can decide by calling
+  the endpoint. Unsigned requests get 401.
+- `approvers` limits who can decide; anyone else gets a private "you're not on
+  the approvers list" reply.
+- The Approve button asks for confirmation. Decisions are final: a later click,
+  or one after the approval expired, just shows what happened.
+- The decision is recorded on the `ToolApproval` (`reason: approved by @zee
+  (U012AB3CD) in Slack`), and the gateway needs `patch` on `toolapprovals` for it.
+- A decision made with kubectl doesn't update the Slack message (webhooks can't
+  edit their posts); clicking it afterwards shows the outcome.
 
 > **Who can approve?** Anyone who can update `toolapprovals`. Agents need no
 > Kubernetes RBAC for the gateway to work, so don't give their ServiceAccounts

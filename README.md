@@ -113,7 +113,7 @@ caller's policy, and token usage shows up in `kubectl get agp`. A call to a
 `requireApproval` tool waits for a human:
 
 ```sh
-kubectl -n agents get tap                       # pending ToolApprovals (also posted to Slack)
+kubectl -n agents get tap                       # pending ToolApprovals (also posted to Slack, with Approve/Deny buttons)
 kubectl -n agents patch tap merge-pull-request-x7k2p --type merge -p '{"spec":{"decision":"Approved"}}'
 ```
 
@@ -257,7 +257,7 @@ latest `main`, then publishes the images, the GitHub release with
 - [ ] Revoke an agent's tokens when its pod exits; flag agent pods not running as their identity's ServiceAccount
 - [x] **M3:** Leash gateway: model allowlist, daily token budgets, provider key injection, MCP tool gating, human approval via `ToolApproval` and Slack
 - [x] Gateway runs highly available: budgets and AgentRuns shared across replicas
-- [ ] Interactive Slack approve/deny buttons
+- [x] Approve and deny from Slack with buttons
 - [x] One-command kind demo that doubles as the e2e test; multi-arch release pipeline
 - [x] **M4:** `AgentRun` per agent pod, JSON audit trail for Loki, Grafana dashboard
 - [x] `kubectl leash` plugin: status, runs, approvals, approve/deny, freeze/unfreeze

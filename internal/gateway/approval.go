@@ -5,11 +5,9 @@ Copyright 2026 The Leash Authors.
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -47,7 +45,7 @@ type Approver interface {
 
 // Notifier tells humans an approval is waiting.
 type Notifier interface {
-	Notify(ctx context.Context, text string) error
+	Notify(ctx context.Context, ta *leashv1alpha1.ToolApproval) error
 }
 
 // KubeApprover records each request as a ToolApproval and waits for someone to set
@@ -113,7 +111,7 @@ func (a *KubeApprover) Approve(ctx context.Context, req ApprovalRequest) (bool, 
 	key := types.NamespacedName{Namespace: ta.Namespace, Name: ta.Name}
 
 	if a.Notifier != nil {
-		if err := a.Notifier.Notify(ctx, approvalMessage(ta)); err != nil && a.OnNotifyErr != nil {
+		if err := a.Notifier.Notify(ctx, ta); err != nil && a.OnNotifyErr != nil {
 			a.OnNotifyErr(err)
 		}
 	}
@@ -148,54 +146,4 @@ func (a *KubeApprover) Approve(ctx context.Context, req ApprovalRequest) (bool, 
 		case <-ticker.C:
 		}
 	}
-}
-
-func approvalMessage(ta *leashv1alpha1.ToolApproval) string {
-	args := ta.Spec.Arguments
-	if len(args) > 500 {
-		args = args[:500] + "…"
-	}
-	return fmt.Sprintf(
-		"🔐 *Leash: tool call needs approval*\n"+
-			"Agent `%s/%s` (policy `%s`) wants to call `%s` on MCP server `%s`.\n"+
-			"Arguments: ```%s```\n"+
-			"Approve: `kubectl -n %s patch tap %s --type merge -p '{\"spec\":{\"decision\":\"Approved\"}}'`\n"+
-			"Deny: `kubectl -n %s patch tap %s --type merge -p '{\"spec\":{\"decision\":\"Denied\"}}'`\n"+
-			"Expires %s.",
-		ta.Namespace, ta.Spec.Pod, ta.Spec.Policy, ta.Spec.Tool, ta.Spec.Server,
-		args,
-		ta.Namespace, ta.Name,
-		ta.Namespace, ta.Name,
-		ta.Spec.ExpiresAt.UTC().Format(time.RFC3339))
-}
-
-// SlackNotifier posts to a Slack incoming webhook.
-type SlackNotifier struct {
-	WebhookURL string
-	HTTP       *http.Client
-}
-
-func (s *SlackNotifier) Notify(ctx context.Context, text string) error {
-	body, err := json.Marshal(map[string]string{"text": text})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.WebhookURL, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	hc := s.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("posting to Slack: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("posting to Slack: HTTP %d", resp.StatusCode)
-	}
-	return nil
 }

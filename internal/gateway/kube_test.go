@@ -167,10 +167,10 @@ func (s *staleOnce) Get(ctx context.Context, key client.ObjectKey, obj client.Ob
 	return s.Reader.Get(ctx, key, obj, opts...)
 }
 
-type recordingNotifier struct{ texts []string }
+type recordingNotifier struct{ notified []string }
 
-func (r *recordingNotifier) Notify(_ context.Context, text string) error {
-	r.texts = append(r.texts, text)
+func (r *recordingNotifier) Notify(_ context.Context, ta *leashv1alpha1.ToolApproval) error {
+	r.notified = append(r.notified, ta.Namespace+"/"+ta.Name)
 	return nil
 }
 
@@ -213,8 +213,8 @@ func TestKubeApprover(t *testing.T) {
 		if !strings.HasPrefix(ta.Name, "merge-pull-request-") || ta.Spec.Pod != "claude-0" || ta.Spec.Policy != "claude" || ta.Spec.Arguments != `{"pr":42}` || ta.Spec.ExpiresAt == nil {
 			t.Fatalf("ToolApproval = %+v", ta)
 		}
-		if len(n.texts) != 1 || !strings.Contains(n.texts[0], "kubectl -n agents patch tap "+ta.Name) {
-			t.Fatalf("notification = %v", n.texts)
+		if len(n.notified) != 1 || n.notified[0] != "agents/"+ta.Name {
+			t.Fatalf("notification = %v", n.notified)
 		}
 	})
 
