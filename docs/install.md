@@ -38,6 +38,9 @@ See [Helm values](helm-values.md) for the settings you're most likely to change.
 kubectl apply -f https://github.com/simplyzee/leash/releases/latest/download/install.yaml
 ```
 
+From v0.5.0, images, charts and binaries are signed and come with build
+provenance. See [Verify a release](verify.md).
+
 ## Check it's running
 
 ```sh
