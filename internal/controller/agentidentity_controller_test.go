@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -29,11 +30,21 @@ import (
 
 // fakeVault is an in-memory VaultClient.
 type fakeVault struct {
-	policies map[string]string
-	roles    map[string]vault.KubernetesRole // "<mount>/<name>"
-	entities map[string]*fakeEntity          // by id
-	nextID   int
-	failWith error
+	policies  map[string]string
+	roles     map[string]vault.KubernetesRole // "<mount>/<name>"
+	entities  map[string]*fakeEntity          // by id
+	nextID    int
+	failWith  error
+	revoked   []string
+	revokeErr error
+}
+
+func (f *fakeVault) RevokePrefix(_ context.Context, prefix string) error {
+	if f.revokeErr != nil {
+		return f.revokeErr
+	}
+	f.revoked = append(f.revoked, prefix)
+	return nil
 }
 
 type fakeEntity struct {
@@ -321,23 +332,29 @@ func TestIdentityVaultErrorIsReported(t *testing.T) {
 func TestValidateIdentity(t *testing.T) {
 	cases := map[string]struct {
 		paths   []string
+		revoke  []string
 		ttl     time.Duration
 		wantErr string
 	}{
-		"valid":         {paths: []string{"secret/data/a", "kv/+/b/*"}},
-		"sys path":      {paths: []string{"sys/policies/acl/root"}, wantErr: "not allowed"},
-		"auth path":     {paths: []string{"auth/token/create"}, wantErr: "not allowed"},
-		"leading glob":  {paths: []string{"*"}, wantErr: "must be <mount>/<path>"},
-		"glob mount":    {paths: []string{"*/data"}, wantErr: "must be <mount>/<path>"},
-		"hcl injection": {paths: []string{`secret/x" {} path "sys/*`}, wantErr: "must be <mount>/<path>"},
-		"no paths":      {paths: nil, wantErr: "at least one path"},
-		"ttl too long":  {paths: []string{"secret/a"}, ttl: 48 * time.Hour, wantErr: "between 1m and 24h"},
-		"leading slash": {paths: []string{"/secret/a"}, wantErr: "must be <mount>/<path>"},
+		"valid":          {paths: []string{"secret/data/a", "kv/+/b/*"}},
+		"sys path":       {paths: []string{"sys/policies/acl/root"}, wantErr: "not allowed"},
+		"auth path":      {paths: []string{"auth/token/create"}, wantErr: "not allowed"},
+		"leading glob":   {paths: []string{"*"}, wantErr: "must be <mount>/<path>"},
+		"glob mount":     {paths: []string{"*/data"}, wantErr: "must be <mount>/<path>"},
+		"hcl injection":  {paths: []string{`secret/x" {} path "sys/*`}, wantErr: "must be <mount>/<path>"},
+		"no paths":       {paths: nil, wantErr: "at least one path"},
+		"ttl too long":   {paths: []string{"secret/a"}, ttl: 48 * time.Hour, wantErr: "between 1m and 24h"},
+		"leading slash":  {paths: []string{"/secret/a"}, wantErr: "must be <mount>/<path>"},
+		"revoke ok":      {paths: []string{"database/creds/claude"}, revoke: []string{"database/creds/claude"}},
+		"revoke outside": {paths: []string{"database/creds/claude"}, revoke: []string{"database/creds/other"}, wantErr: "under one"},
+		"revoke sys":     {paths: []string{"secret/a"}, revoke: []string{"sys/leases"}, wantErr: "not allowed"},
+		"revoke glob":    {paths: []string{"aws/creds/*"}, revoke: []string{"aws/creds/*"}, wantErr: "must be <mount>/<path>"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			id := newIdentity(func(id *leashv1alpha1.AgentIdentity) {
 				id.Spec.Vault.SecretPaths = tc.paths
+				id.Spec.Vault.RevokeOnFreeze = tc.revoke
 				if tc.ttl != 0 {
 					id.Spec.Vault.TTL = &metav1.Duration{Duration: tc.ttl}
 				}
@@ -399,4 +416,74 @@ func assertIdentityReason(t *testing.T, id *leashv1alpha1.AgentIdentity, status 
 		}
 	}
 	t.Fatal("no Ready condition")
+}
+
+func TestFreezeRevokesLeases(t *testing.T) {
+	v := newFakeVault()
+	id := newIdentity(func(id *leashv1alpha1.AgentIdentity) {
+		id.Spec.Vault.SecretPaths = []string{"database/creds/claude-agent", "aws/creds/*"}
+		id.Spec.Vault.RevokeOnFreeze = []string{"database/creds/claude-agent", "aws/creds/claude"}
+	})
+	r, c := newIdentityReconciler(t, v, id, newPolicy(nil))
+	reconcileIdentity(t, r, id)
+	if len(v.revoked) != 0 {
+		t.Fatal("nothing is revoked while active")
+	}
+
+	setPolicyFrozen(t, c, "claude", "agents", true)
+	v.revokeErr = errors.New("permission denied")
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(id)}); err == nil {
+		t.Fatal("a failed revocation should be retried")
+	}
+	got := getIdentity(t, c, id)
+	if got.Status.Phase != leashv1alpha1.PhaseFrozen || got.Status.LeasesRevokedAt != nil {
+		t.Fatalf("after failure: %+v", got.Status)
+	}
+	assertIdentityReady(t, got, metav1.ConditionFalse)
+
+	v.revokeErr = nil
+	reconcileIdentity(t, r, id)
+	if strings.Join(v.revoked, ",") != "database/creds/claude-agent,aws/creds/claude" {
+		t.Fatalf("revoked = %v", v.revoked)
+	}
+	got = getIdentity(t, c, id)
+	if got.Status.LeasesRevokedAt == nil || got.Status.Phase != leashv1alpha1.PhaseFrozen {
+		t.Fatalf("status = %+v", got.Status)
+	}
+	assertIdentityReady(t, got, metav1.ConditionTrue)
+
+	// Once per freeze.
+	reconcileIdentity(t, r, id)
+	if len(v.revoked) != 2 {
+		t.Fatalf("revoked again: %v", v.revoked)
+	}
+
+	// Unfreeze clears it, so the next freeze revokes again.
+	setPolicyFrozen(t, c, "claude", "agents", false)
+	reconcileIdentity(t, r, id)
+	if got := getIdentity(t, c, id); got.Status.LeasesRevokedAt != nil {
+		t.Fatal("unfreeze should clear leasesRevokedAt")
+	}
+	setPolicyFrozen(t, c, "claude", "agents", true)
+	reconcileIdentity(t, r, id)
+	if len(v.revoked) != 4 {
+		t.Fatalf("second freeze: %v", v.revoked)
+	}
+}
+
+func TestLeasePrefixAllowed(t *testing.T) {
+	paths := []string{"database/creds/claude", "aws/creds/*", "kv/+/x/*"}
+	for prefix, want := range map[string]bool{
+		"database/creds/claude":     true,
+		"database/creds/claude/abc": true,
+		"database/creds/claudette":  false,
+		"database/creds":            false,
+		"aws/creds/claude":          true,
+		"aws/other":                 false,
+		"kv/a/x/y":                  false, // + globs must be listed exactly
+	} {
+		if got := LeasePrefixAllowed(paths, prefix); got != want {
+			t.Errorf("LeasePrefixAllowed(%q) = %v, want %v", prefix, got, want)
+		}
+	}
 }

@@ -158,6 +158,18 @@ func TestAgentIdentityValidation(t *testing.T) {
 		{"no paths", func(a *leashv1alpha1.AgentIdentity) { a.Spec.Vault.SecretPaths = nil }, "secretPaths"},
 		{"ttl too long", func(a *leashv1alpha1.AgentIdentity) { a.Spec.Vault.TTL = &metav1.Duration{Duration: 48 * time.Hour} }, "ttl must be between 1m and 24h"},
 		{"ttl too short", func(a *leashv1alpha1.AgentIdentity) { a.Spec.Vault.TTL = &metav1.Duration{Duration: 10 * time.Second} }, "ttl must be between 1m and 24h"},
+		{"revoke under a secret path", func(a *leashv1alpha1.AgentIdentity) {
+			a.Spec.Vault.SecretPaths = []string{"database/creds/claude", "aws/creds/*"}
+			a.Spec.Vault.RevokeOnFreeze = []string{"database/creds/claude", "aws/creds/claude-agent"}
+		}, ""},
+		{"revoke sys", func(a *leashv1alpha1.AgentIdentity) {
+			a.Spec.Vault.SecretPaths = []string{"secret/a"}
+			a.Spec.Vault.RevokeOnFreeze = []string{"sys/leases"}
+		}, "not allowed"},
+		{"revoke glob", func(a *leashv1alpha1.AgentIdentity) {
+			a.Spec.Vault.SecretPaths = []string{"aws/creds/*"}
+			a.Spec.Vault.RevokeOnFreeze = []string{"aws/creds/*"}
+		}, "revokeOnFreeze"},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

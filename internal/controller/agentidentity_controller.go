@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	leashv1alpha1 "github.com/simplyzee/leash/api/v1alpha1"
+	"github.com/simplyzee/leash/internal/audit"
 	"github.com/simplyzee/leash/internal/vault"
 )
 
@@ -57,6 +58,8 @@ const (
 	ReasonPolicyNotFound      = "PolicyNotFound"
 	ReasonServiceAccountMade  = "ServiceAccountCreated"
 	ReasonVaultCleanupFailed  = "VaultCleanupFailed"
+	ReasonLeasesRevoked       = "LeasesRevoked"
+	ReasonRevokeFailed        = "RevokeFailed"
 )
 
 var secretPathRE = regexp.MustCompile(`^[A-Za-z0-9_\-.]+/[A-Za-z0-9_\-./+*]*$`)
@@ -70,6 +73,7 @@ type VaultClient interface {
 	EnsureEntity(ctx context.Context, name, mount, aliasName string, metadata map[string]string) (vault.Entity, error)
 	SetEntityDisabled(ctx context.Context, id string, disabled bool) error
 	DeleteEntity(ctx context.Context, id string) error
+	RevokePrefix(ctx context.Context, prefix string) error
 }
 
 // AgentIdentityReconciler manages agent ServiceAccounts and their Vault access.
@@ -77,6 +81,8 @@ type AgentIdentityReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
+	// Audit receives lease revocations; nothing is recorded if nil.
+	Audit audit.Sink
 	// Vault is nil when Leash runs without Vault; identities that ask for Vault
 	// then report VaultNotConfigured.
 	Vault VaultClient
@@ -100,6 +106,8 @@ func VaultEntityAlias(id *leashv1alpha1.AgentIdentity) string {
 	return id.Namespace + "/" + id.Spec.ServiceAccountName
 }
 
+var leasePrefixRE = regexp.MustCompile(`^[A-Za-z0-9_\-.]+(/[A-Za-z0-9_\-.]+)+$`)
+
 // ValidateIdentity re-checks the CRD's rules, which also keeps HCL injection out
 // of the generated Vault policy.
 func ValidateIdentity(id *leashv1alpha1.AgentIdentity) error {
@@ -117,6 +125,16 @@ func ValidateIdentity(id *leashv1alpha1.AgentIdentity) error {
 				errs = append(errs, fmt.Errorf("vault.secretPaths[%d] %q: must be <mount>/<path> using letters, digits, _ - . / and the globs * +", i, p))
 			case strings.HasPrefix(p, "sys/"), strings.HasPrefix(p, "auth/"), strings.HasPrefix(p, "identity/"):
 				errs = append(errs, fmt.Errorf("vault.secretPaths[%d] %q: sys/, auth/ and identity/ paths are not allowed", i, p))
+			}
+		}
+		for i, l := range v.RevokeOnFreeze {
+			switch {
+			case !leasePrefixRE.MatchString(l):
+				errs = append(errs, fmt.Errorf("vault.revokeOnFreeze[%d] %q: must be <mount>/<path> using letters, digits, _ - . and /", i, l))
+			case strings.HasPrefix(l, "sys/"), strings.HasPrefix(l, "auth/"), strings.HasPrefix(l, "identity/"), strings.HasPrefix(l, "cubbyhole/"):
+				errs = append(errs, fmt.Errorf("vault.revokeOnFreeze[%d] %q: sys/, auth/, identity/ and cubbyhole/ prefixes are not allowed", i, l))
+			case !LeasePrefixAllowed(v.SecretPaths, l):
+				errs = append(errs, fmt.Errorf("vault.revokeOnFreeze[%d] %q: must be one of secretPaths or under one", i, l))
 			}
 		}
 		if v.TTL != nil && (v.TTL.Duration < time.Minute || v.TTL.Duration > 24*time.Hour) {
@@ -229,8 +247,21 @@ func (r *AgentIdentityReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
+	revokeErr := r.revokeLeases(ctx, id, frozen)
+
 	wasFrozen := original.Phase == leashv1alpha1.PhaseFrozen
 	switch {
+	case frozen && revokeErr != nil:
+		if !wasFrozen {
+			now := metav1.Now()
+			id.Status.FrozenAt = &now
+		}
+		setIdentityReady(id, leashv1alpha1.PhaseFrozen, metav1.ConditionFalse, ReasonRevokeFailed,
+			"Frozen by the linked AgentPolicy"+vaultFreezeNote(id)+", but revoking leases failed (retrying): "+revokeErr.Error())
+		if serr := r.updateIdentityStatus(ctx, id, original); serr != nil {
+			log.Error(serr, "updating status")
+		}
+		return ctrl.Result{}, revokeErr
 	case frozen:
 		if !wasFrozen {
 			now := metav1.Now()
@@ -254,6 +285,47 @@ func (r *AgentIdentityReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	return ctrl.Result{}, r.updateIdentityStatus(ctx, id, original)
+}
+
+// revokeLeases revokes the spec.vault.revokeOnFreeze leases once per freeze,
+// and forgets that it did on unfreeze.
+func (r *AgentIdentityReconciler) revokeLeases(ctx context.Context, id *leashv1alpha1.AgentIdentity, frozen bool) error {
+	if !frozen {
+		id.Status.LeasesRevokedAt = nil
+		return nil
+	}
+	if id.Spec.Vault == nil || r.Vault == nil || len(id.Spec.Vault.RevokeOnFreeze) == 0 || id.Status.LeasesRevokedAt != nil {
+		return nil
+	}
+	for _, prefix := range id.Spec.Vault.RevokeOnFreeze {
+		if err := r.Vault.RevokePrefix(ctx, prefix); err != nil {
+			r.Recorder.Eventf(id, corev1.EventTypeWarning, ReasonRevokeFailed, "Revoking leases under %s: %v", prefix, err)
+			return fmt.Errorf("revoking leases under %s: %w", prefix, err)
+		}
+	}
+	now := metav1.Now()
+	id.Status.LeasesRevokedAt = &now
+	r.Recorder.Eventf(id, corev1.EventTypeWarning, ReasonLeasesRevoked, "Revoked Vault leases under %s",
+		strings.Join(id.Spec.Vault.RevokeOnFreeze, ", "))
+	if r.Audit != nil {
+		r.Audit.Record(audit.Event{Source: "operator", Action: audit.ActionRevokeLeases, Namespace: id.Namespace,
+			Policy: id.Spec.PolicyRef.Name, Reason: "revoked Vault leases under " + strings.Join(id.Spec.Vault.RevokeOnFreeze, ", ")})
+	}
+	return nil
+}
+
+// LeasePrefixAllowed reports whether prefix is one of secretPaths or under one,
+// so an identity can only revoke leases on paths its agents may read.
+func LeasePrefixAllowed(secretPaths []string, prefix string) bool {
+	for _, p := range secretPaths {
+		switch {
+		case prefix == p, strings.HasPrefix(prefix, p+"/"):
+			return true
+		case strings.HasSuffix(p, "*") && !strings.Contains(p, "+") && strings.HasPrefix(prefix, strings.TrimSuffix(p, "*")):
+			return true
+		}
+	}
+	return false
 }
 
 func (r *AgentIdentityReconciler) ensureServiceAccount(ctx context.Context, id *leashv1alpha1.AgentIdentity) error {

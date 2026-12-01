@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Lets CI run on a commit pushed by the bootstrap workflow, which does not trigger it.
+  workflow_dispatch:
 
 permissions:
   contents: read

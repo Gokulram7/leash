@@ -65,6 +65,23 @@ type VaultSpec struct {
 	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_\-.]+/[A-Za-z0-9_\-./+*]*$`
 	// +kubebuilder:validation:XValidation:rule="self.all(p, !p.startsWith('sys/') && !p.startsWith('auth/') && !p.startsWith('identity/'))",message="sys/, auth/ and identity/ paths are not allowed"
 	SecretPaths []string `json:"secretPaths"`
+
+	// RevokeOnFreeze lists lease prefixes to revoke when the kill switch is
+	// engaged, for example database/creds/claude-agent. Disabling the entity
+	// already rejects the agents' Vault tokens; this also invalidates dynamic
+	// credentials (database passwords, cloud keys) they were issued, which
+	// would otherwise stay valid until their TTL. Revocation hits every lease
+	// under the prefix, so use roles dedicated to this agent. Each prefix must
+	// be one of secretPaths or under one (checked by the operator, which reports
+	// InvalidIdentity otherwise), and the operator's Vault token needs
+	// update and sudo on sys/leases/revoke-prefix/<prefix>.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=256
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_\-.]+(/[A-Za-z0-9_\-.]+)+$`
+	// +kubebuilder:validation:XValidation:rule="self.all(p, !p.startsWith('sys/') && !p.startsWith('auth/') && !p.startsWith('identity/') && !p.startsWith('cubbyhole/'))",message="sys/, auth/, identity/ and cubbyhole/ prefixes are not allowed"
+	RevokeOnFreeze []string `json:"revokeOnFreeze,omitempty"`
 }
 
 // VaultStatus reports what Leash manages in Vault for this identity.
@@ -110,6 +127,11 @@ type AgentIdentityStatus struct {
 	// FrozenAt is when the linked AgentPolicy's kill switch last disabled this identity.
 	// +optional
 	FrozenAt *metav1.Time `json:"frozenAt,omitempty"`
+
+	// LeasesRevokedAt is when the spec.vault.revokeOnFreeze leases were revoked
+	// for the current freeze. Cleared on unfreeze.
+	// +optional
+	LeasesRevokedAt *metav1.Time `json:"leasesRevokedAt,omitempty"`
 
 	// +optional
 	// +listType=map

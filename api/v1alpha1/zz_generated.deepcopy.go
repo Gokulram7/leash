@@ -109,6 +109,10 @@ func (in *AgentIdentityStatus) DeepCopyInto(out *AgentIdentityStatus) {
 		in, out := &in.FrozenAt, &out.FrozenAt
 		*out = (*in).DeepCopy()
 	}
+	if in.LeasesRevokedAt != nil {
+		in, out := &in.LeasesRevokedAt, &out.LeasesRevokedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))
@@ -807,6 +811,11 @@ func (in *VaultSpec) DeepCopyInto(out *VaultSpec) {
 	}
 	if in.SecretPaths != nil {
 		in, out := &in.SecretPaths, &out.SecretPaths
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.RevokeOnFreeze != nil {
+		in, out := &in.RevokeOnFreeze, &out.RevokeOnFreeze
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}

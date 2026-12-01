@@ -165,6 +165,13 @@ func (c *Client) delete(ctx context.Context, path string) error {
 	return nil
 }
 
+// RevokePrefix revokes every lease under prefix and waits for it to finish.
+// The token needs update and sudo on sys/leases/revoke-prefix/<prefix>.
+func (c *Client) RevokePrefix(ctx context.Context, prefix string) error {
+	_, err := c.write(ctx, "sys/leases/revoke-prefix/"+strings.Trim(prefix, "/"), nil)
+	return err
+}
+
 // PutPolicy creates or replaces an ACL policy.
 func (c *Client) PutPolicy(ctx context.Context, name, rules string) error {
 	_, err := c.write(ctx, "sys/policies/acl/"+name, map[string]interface{}{"policy": rules})

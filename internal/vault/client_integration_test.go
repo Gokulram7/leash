@@ -101,3 +101,52 @@ func TestAgainstVault(t *testing.T) {
 		t.Fatal("entity still exists after delete")
 	}
 }
+
+func TestRevokePrefixAgainstVault(t *testing.T) {
+	addr, token := os.Getenv("VAULT_ADDR"), os.Getenv("VAULT_TOKEN")
+	if addr == "" || token == "" {
+		t.Skip("VAULT_ADDR and VAULT_TOKEN not set")
+	}
+	ctx := context.Background()
+	c, err := NewWithToken(addr, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The SSH engine's one-time passwords are leased dynamic credentials that
+	// need nothing outside Vault.
+	err = c.API().Sys().MountWithContext(ctx, "ssh-leash", &vaultapi.MountInput{Type: "ssh"})
+	if err != nil && !strings.Contains(err.Error(), "path is already in use") {
+		t.Fatalf("mounting ssh: %v", err)
+	}
+	if _, err := c.write(ctx, "ssh-leash/roles/claude-agent", map[string]interface{}{
+		"key_type": "otp", "default_user": "agent", "cidr_list": "10.0.0.0/8",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	issue := func() string {
+		s, err := c.write(ctx, "ssh-leash/creds/claude-agent", map[string]interface{}{"ip": "10.0.0.1"})
+		if err != nil || s == nil || s.LeaseID == "" {
+			t.Fatalf("issuing credentials: %v %v", s, err)
+		}
+		return s.LeaseID
+	}
+	alive := func(lease string) bool {
+		_, err := c.write(ctx, "sys/leases/lookup", map[string]interface{}{"lease_id": lease})
+		return err == nil
+	}
+	a, b := issue(), issue()
+	if !alive(a) || !alive(b) {
+		t.Fatal("leases should exist")
+	}
+
+	if err := c.RevokePrefix(ctx, "ssh-leash/creds/claude-agent"); err != nil {
+		t.Fatal(err)
+	}
+	if alive(a) || alive(b) {
+		t.Fatal("leases under the prefix should be revoked")
+	}
+	// Revoking an empty prefix is fine (a second freeze, say).
+	if err := c.RevokePrefix(ctx, "ssh-leash/creds/claude-agent"); err != nil {
+		t.Fatalf("revoking again: %v", err)
+	}
+}
