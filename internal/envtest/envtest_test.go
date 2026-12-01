@@ -162,10 +162,6 @@ func TestAgentIdentityValidation(t *testing.T) {
 			a.Spec.Vault.SecretPaths = []string{"database/creds/claude", "aws/creds/*"}
 			a.Spec.Vault.RevokeOnFreeze = []string{"database/creds/claude", "aws/creds/claude-agent"}
 		}, ""},
-		{"revoke outside secret paths", func(a *leashv1alpha1.AgentIdentity) {
-			a.Spec.Vault.SecretPaths = []string{"database/creds/claude"}
-			a.Spec.Vault.RevokeOnFreeze = []string{"database/creds/someone-else"}
-		}, "must be one of secretPaths or under one"},
 		{"revoke sys", func(a *leashv1alpha1.AgentIdentity) {
 			a.Spec.Vault.SecretPaths = []string{"secret/a"}
 			a.Spec.Vault.RevokeOnFreeze = []string{"sys/leases"}

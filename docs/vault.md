@@ -157,7 +157,8 @@ key behind each one. Until revocation succeeds the identity reports
 - **Use roles dedicated to the agent.** Revocation hits every lease under the
   prefix, whoever holds it.
 - **Each prefix must be one of `secretPaths` or under one,** so an identity can
-  only revoke credentials its own agents can read.
+  only revoke credentials its own agents can read. Otherwise the identity reports
+  `InvalidIdentity` and Leash doesn't touch Vault for it.
 - **Leash needs extra Vault rights,** and `sudo` is involved, so grant only the
   prefixes you use:
 
