@@ -7,16 +7,13 @@ spec:
   homepage: https://github.com/simplyzee/leash
   shortDescription: Guardrails for AI agents running in Kubernetes
   description: |
-    Works with the Leash operator, which puts guardrails on AI agents running
-    in Kubernetes: egress allowlists, token budgets, approval for risky MCP
+    Leash is a Kubernetes operator that puts guardrails on AI agents:
+    egress allowlists, daily token budgets, human approval for risky MCP
     tool calls, scoped Vault credentials and a kill switch.
 
-    This plugin is the day-to-day interface:
-      kubectl leash status       Policies, today's tokens, running agents, pending approvals
-      kubectl leash runs         What each agent pod did
-      kubectl leash approvals    Tool calls waiting for a human
-      kubectl leash approve NAME / deny NAME
-      kubectl leash freeze POLICY / unfreeze POLICY
+    This plugin shows the state of those guardrails (policies, token use,
+    agent runs and tool calls waiting for approval), approves or denies held
+    tool calls, and freezes or unfreezes agents.
   caveats: |
     This plugin needs the Leash operator installed in the cluster:
       https://github.com/simplyzee/leash#install
