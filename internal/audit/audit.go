@@ -1,5 +1,5 @@
 /*
-Copyright 2026 The Leash Authors.
+Copyright 2026 simplyzee.
 */
 
 // Package audit writes Leash's audit trail: one JSON object per line, for every

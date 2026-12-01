@@ -1,5 +1,5 @@
 /*
-Copyright 2026 The Leash Authors.
+Copyright 2026 simplyzee.
 */
 
 // Command mock-upstream stands in for a model provider and an MCP server in the

@@ -28,7 +28,7 @@ jobs:
         run: |
           if [ ! -f LICENSE ]; then
             gh api /licenses/apache-2.0 --jq .body \
-              | sed 's/\[yyyy\]/2026/; s/\[name of copyright owner\]/The Leash Authors/' > LICENSE
+              | sed 's/\[yyyy\]/2026/; s/\[name of copyright owner\]/simplyzee/' > LICENSE
           fi
 
       - name: Verify

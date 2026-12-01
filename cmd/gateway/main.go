@@ -1,5 +1,5 @@
 /*
-Copyright 2026 The Leash Authors.
+Copyright 2026 simplyzee.
 */
 
 // Command gateway runs the Leash gateway: a proxy for model APIs and MCP servers
