@@ -15,6 +15,7 @@ import (
 	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -82,11 +83,18 @@ func main() {
 		setupLog.Error(err, "unable to create discovery client")
 		os.Exit(1)
 	}
-	backendName, err := controller.DetectBackend(dc, networkBackend)
+	// Read straight from the API server: the manager's cache isn't running yet.
+	directClient, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		setupLog.Error(err, "unable to create client")
+		os.Exit(1)
+	}
+	choice, err := controller.DetectBackend(ctx, dc, directClient, networkBackend)
 	if err != nil {
 		setupLog.Error(err, "unable to select network backend")
 		os.Exit(1)
 	}
+	backendName := choice.Name
 	var gateway *controller.GatewayTarget
 	if gatewayNamespace != "" {
 		k, v, ok := strings.Cut(gatewayLabel, "=")
@@ -101,7 +109,7 @@ func main() {
 		setupLog.Error(err, "unable to create network backend")
 		os.Exit(1)
 	}
-	setupLog.Info("network backend selected", "backend", backend.Name(), "mode", networkBackend)
+	setupLog.Info("network backend selected", "backend", backend.Name(), "mode", networkBackend, "reason", choice.Reason)
 	if backend.Name() == leashv1alpha1.BackendKubernetes {
 		setupLog.Info("Cilium not in use: FQDN rules will be blocked and reported as Degraded; use egress.cidrs for external destinations")
 	}

@@ -6,11 +6,25 @@ metadata:
 rules:
 - apiGroups:
   - ""
+  resourceNames:
+  - cilium-config
+  resources:
+  - configmaps
+  verbs:
+  - get
+- apiGroups:
+  - ""
   resources:
   - events
   verbs:
   - create
   - patch
+- apiGroups:
+  - ""
+  resources:
+  - nodes
+  verbs:
+  - list
 - apiGroups:
   - ""
   resources:
@@ -28,6 +42,14 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - apps
+  resourceNames:
+  - anetd
+  resources:
+  - daemonsets
+  verbs:
+  - get
 - apiGroups:
   - apps
   resources:

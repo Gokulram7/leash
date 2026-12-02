@@ -43,8 +43,10 @@ lists, so the gateway is the only way to a model provider. See
 
 ## Network backends
 
-The operator uses Cilium when its CRDs are installed, and standard
-NetworkPolicy otherwise. Force one with `--network-backend` (`auto`, `cilium` or
+The operator uses Cilium when its policy API is installed and can enforce what
+Leash writes, and standard NetworkPolicy otherwise. `auto` doesn't pick Cilium
+on GKE Dataplane V2, on AKS's managed Cilium, or when Cilium's L7 proxy is off:
+see [EKS, GKE and AKS](managed-kubernetes.md). Force one with `--network-backend` (`auto`, `cilium` or
 `kubernetes`), or `controller.networkBackend` in the chart. Each policy's
 `status.backend` shows which one is in use.
 
