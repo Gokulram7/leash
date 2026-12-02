@@ -176,8 +176,12 @@ in [docs/vault.md](docs/vault.md).
 ## Network backends
 
 Leash picks a backend at startup. `--network-backend=auto` (the default) uses
-Cilium when the `CiliumNetworkPolicy` API exists and falls back to standard
-Kubernetes `NetworkPolicy` otherwise. You can also force `cilium` or `kubernetes`.
+Cilium when the `CiliumNetworkPolicy` API exists and Cilium can enforce
+domain-name rules, and falls back to standard Kubernetes `NetworkPolicy`
+otherwise. It doesn't pick Cilium on GKE Dataplane V2, on AKS's managed Cilium
+(set `cilium` yourself if you have ACNS), or when Cilium's L7 proxy is off. You
+can also force `cilium` or `kubernetes`. See
+[EKS, GKE and AKS](docs/managed-kubernetes.md).
 
 | Capability                         | `cilium`                               | `kubernetes` (fallback)                         |
 |------------------------------------|----------------------------------------|-------------------------------------------------|

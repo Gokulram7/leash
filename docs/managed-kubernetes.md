@@ -20,10 +20,10 @@ worked and what didn't.
 |---|---|---|
 | EKS with the VPC CNI, or EKS Auto Mode | `kubernetes` | No |
 | EKS with Cilium installed as the CNI | `cilium` | Yes |
-| GKE with Dataplane V2 (all Autopilot clusters) | `kubernetes`, set explicitly | No |
+| GKE with Dataplane V2 (all Autopilot clusters) | `kubernetes` | No |
 | GKE Standard with Calico network policy | `kubernetes` | No |
-| AKS, Azure CNI powered by Cilium, with ACNS | `cilium` | Yes |
-| AKS, Azure CNI powered by Cilium, without ACNS | `kubernetes`, set explicitly | No |
+| AKS, Azure CNI powered by Cilium, with ACNS | `cilium`, set explicitly | Yes |
+| AKS, Azure CNI powered by Cilium, without ACNS | `kubernetes` | No |
 | AKS with Azure Network Policy Manager or Calico | `kubernetes` | No |
 
 With the `kubernetes` backend, `fqdns` rules fail closed and the policy reports
@@ -31,14 +31,19 @@ With the `kubernetes` backend, `fqdns` rules fail closed and the policy reports
 the gateway. The kill switch also can't override other network policies there.
 See [How Leash works](how-it-works.md#network-backends).
 
-**Set the backend explicitly where the table says so.** `auto` picks Cilium
-whenever the CiliumNetworkPolicy API exists. On these clusters it may exist
-without full support, and Leash would then write rules that aren't enforced.
+The default backend, `auto`, picks these for you, except on AKS with ACNS. The
+cluster gives no sign that ACNS is on, so `auto` picks `kubernetes` on every AKS
+cluster running Cilium, which fails closed. With ACNS, set the backend yourself:
 
 ```sh
 helm install leash simplyzee/leash -n leash-system --create-namespace \
-  --set controller.networkBackend=kubernetes
+  --set controller.networkBackend=cilium
 ```
+
+The operator logs which backend it chose and why (`network backend selected`).
+Leash versions before v0.5.0 pick Cilium whenever the CiliumNetworkPolicy API
+exists, so on those set `controller.networkBackend=kubernetes` on GKE Dataplane
+V2 and on AKS without ACNS.
 
 ## EKS
 
@@ -76,8 +81,8 @@ EKS Auto Mode.
 ## GKE
 
 **Dataplane V2**, which all Autopilot clusters use, always enforces
-NetworkPolicy. It doesn't support the CiliumNetworkPolicy API, so set
-`controller.networkBackend=kubernetes`.
+NetworkPolicy. It doesn't support the CiliumNetworkPolicy API, so Leash uses its `kubernetes`
+backend.
 
 **Standard clusters without Dataplane V2** need network policy enforcement
 (Calico) turned on:
@@ -92,15 +97,16 @@ The second command recreates the node pools.
 ## AKS
 
 **Azure CNI powered by Cilium with Advanced Container Networking Services
-(ACNS)** supports domain-name rules, so Leash uses its Cilium backend:
+(ACNS)** supports domain-name rules. Set `controller.networkBackend=cilium` to
+use them:
 
 ```sh
 az aks create ... --network-plugin azure --network-dataplane cilium --enable-acns
 ```
 
 ACNS is a paid add-on. **Without it**, AKS supports only layer 3 and 4 Cilium
-policies, but Leash's Cilium policies use domain-name and DNS rules. So set
-`controller.networkBackend=kubernetes`.
+policies, but Leash's Cilium policies use domain-name and DNS rules. Leash
+uses its `kubernetes` backend.
 
 **Azure Network Policy Manager or Calico:** Leash picks the `kubernetes`
 backend on its own.

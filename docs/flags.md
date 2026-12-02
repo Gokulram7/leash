@@ -10,7 +10,7 @@ pass `extraArgs`.
 
 | Flag | Default | |
 |---|---|---|
-| `--network-backend` | `auto` | `auto` (Cilium if its API exists, else Kubernetes), `cilium` or `kubernetes` |
+| `--network-backend` | `auto` | `auto`, `cilium` or `kubernetes`. `auto` picks Cilium if its policy API exists and it can enforce domain-name rules (not on GKE Dataplane V2, AKS's managed Cilium, or with its L7 proxy off) |
 | `--cluster-domain` | `cluster.local` | Used to allow lookups of in-cluster services |
 | `--gateway-namespace` | `leash-system` | Policies with `models` or `mcp` get egress to it. Empty disables |
 | `--gateway-label` | `app.kubernetes.io/name=leash-gateway` | Selects the gateway pods |

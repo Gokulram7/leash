@@ -11,9 +11,7 @@ import (
 	"path"
 	"sort"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/discovery"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	leashv1alpha1 "github.com/simplyzee/leash/api/v1alpha1"
@@ -57,32 +55,6 @@ func NewBackend(name, clusterDomain string, gw *GatewayTarget) (Backend, error) 
 	default:
 		return nil, fmt.Errorf("unknown network backend %q: want cilium or kubernetes", name)
 	}
-}
-
-// DetectBackend resolves the backend mode. "auto" picks cilium when the
-// CiliumNetworkPolicy API is served by the cluster and kubernetes otherwise.
-func DetectBackend(dc discovery.DiscoveryInterface, mode string) (string, error) {
-	switch mode {
-	case leashv1alpha1.BackendCilium, leashv1alpha1.BackendKubernetes:
-		return mode, nil
-	case backendModeAuto, "":
-	default:
-		return "", fmt.Errorf("unknown --network-backend %q: want auto, cilium or kubernetes", mode)
-	}
-
-	resources, err := dc.ServerResourcesForGroupVersion(CiliumNetworkPolicyGVK.GroupVersion().String())
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return leashv1alpha1.BackendKubernetes, nil
-		}
-		return "", fmt.Errorf("discovering %s: %w", CiliumNetworkPolicyGVK.GroupVersion(), err)
-	}
-	for _, r := range resources.APIResources {
-		if r.Kind == CiliumNetworkPolicyGVK.Kind {
-			return leashv1alpha1.BackendCilium, nil
-		}
-	}
-	return leashv1alpha1.BackendKubernetes, nil
 }
 
 // PolicyObjectName is the name of the network policy generated for p.
