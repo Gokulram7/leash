@@ -46,6 +46,7 @@ export default defineConfig({
           { slug: 'docs' },
           { slug: 'docs/quick-start' },
           { slug: 'docs/install' },
+          { slug: 'docs/managed-kubernetes' },
           { slug: 'docs/verify' },
           { slug: 'docs/first-agent' },
         ] },

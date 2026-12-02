@@ -15,6 +15,9 @@ replicas that agents send their model and MCP calls through.
 - [HashiCorp Vault](https://www.vaultproject.io), only if you use
   `AgentIdentity` for credentials.
 
+On EKS, GKE or AKS, read [EKS, GKE and AKS](managed-kubernetes.md) first: some
+need network policy turned on, or the backend set explicitly.
+
 ## Helm
 
 ```sh
