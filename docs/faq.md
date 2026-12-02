@@ -56,7 +56,6 @@ version, and read the release notes before upgrading.
 
 ### How do I contribute?
 
-The [Development](https://github.com/simplyzee/leash#development) section of the
-README covers building and testing. Report bugs and suggest
-[roadmap ideas](https://github.com/simplyzee/leash/issues/new/choose) as issues,
-or open a pull request.
+Read [CONTRIBUTING.md](../CONTRIBUTING.md). Issues labelled
+[`good first issue`](https://github.com/simplyzee/leash/labels/good%20first%20issue)
+are a good place to start.
